@@ -553,7 +553,7 @@ class EafConverter(AnnotationConverter):
                 segment = segments[ann]
                 if label in EafConverter.TIER_TO_COLUMN.keys():
                     segment[EafConverter.TIER_TO_COLUMN[label]] = value
-                elif label in kwargs["new_tiers"]:
+                elif "new_tiers" in kwargs and isinstance(kwargs["new_tiers"], list) and label in kwargs["new_tiers"]:
                     segment[label] = value
         if len(segments):
             return pd.DataFrame(segments.values()).fillna('NA')
@@ -778,7 +778,7 @@ class W2V2SMChunksConverter(AnnotationConverter):
         onset = int(split.pop())
         nid = '_'.join(split)
 
-        return offset, onset, nid
+        return pd.Series({'audio_id': nid, 'segment_onset': onset, 'segment_offset': offset})
 
     VCM_TRANSLATION = defaultdict(
         lambda: "NA", {"Canonical": "C", "Non-Canonical": "N", "Junk": "J", "Crying": "Y", "Laughing": "L"}
@@ -789,9 +789,7 @@ class W2V2SMChunksConverter(AnnotationConverter):
 
         segments = pd.read_csv(filename)
 
-        segments = segments.concat([segments, pd.DataFrame(np.vstack(segments['id'].apply(self.id_split)),
-                                                           columns=['audio_id', 'segment_onset', 'segment_offset'])],
-                                   axis=1)
+        segments = pd.concat([segments, segments['id'].apply(W2V2SMChunksConverter.id_split)], axis=1)
 
         if recording is not None:
             # chunk extraction replaces / with _ , this could be problematic as this could include annotations of other
@@ -801,7 +799,7 @@ class W2V2SMChunksConverter(AnnotationConverter):
             #apply recording filter
             segments = segments[segments['audio_id'] == recording_id]
 
-        segments['vcm_type'] = segments['prediction_class_name'].map(self.VCM_TRANSLATION)
+        segments['vcm_type'] = segments['prediction_class_name'].map(W2V2SMChunksConverter.VCM_TRANSLATION)
 
         segments = segments[['segment_onset', 'segment_offset', 'vcm_type']]
         return segments

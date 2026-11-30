@@ -1,12 +1,12 @@
 import glob
-import os
 import pandas as pd
 import json
 import re
 import shutil
+from pathlib import Path
 
 from ..projects import ChildProject
-from ..annotations import AnnotationManager
+from ..annotations import AnnotationManager, ANNOTATIONS, RAW
 from .pipeline import Pipeline
 
 
@@ -17,42 +17,42 @@ class AnonymizationPipeline(Pipeline):
         "PrimaryChild": {"DOB": "1000-01-01"},
         "ITS": {
             "fileName": "new_filename_1001",
-            "timeCreated": [{"replace_value": "1000-01-01"}, {"only_time": "true"}],
+            "timeCreated": [{"replace_value": "1000-01-01"}, {"only_time": True}],
         },
         "TransferTime": {
-            "UTCTime": [{"replace_value": "1000-01-01"}, {"only_time": "true"}],
-            "LocalTime": [{"replace_value": "1000-01-01"}, {"only_time": "true"}],
+            "UTCTime": [{"replace_value": "1000-01-01"}, {"only_time": True}],
+            "LocalTime": [{"replace_value": "1000-01-01"}, {"only_time": True}],
         },
         "ChildInfo": {"dob": "1000-01-01"},
         "Child": {"DOB": "1000-01-01", "EnrollDate": "1000-01-01", "id": "A999"},
         "Bar": {
-            "startClockTime": [{"replace_value": "1000-01-01"}, {"only_time": "true"}]
+            "startClockTime": [{"replace_value": "1000-01-01"}, {"only_time": True}]
         },
         "BarSummary": {
             "leftBoundaryClockTime": [
                 {"replace_value": "1000-01-01"},
-                {"only_time": "true"},
+                {"only_time": True},
             ],
             "rightBoundaryClockTime": [
                 {"replace_value": "1000-01-01"},
-                {"only_time": "true"},
+                {"only_time": True},
             ],
         },
         "Recording": {
-            "startClockTime": [{"replace_value": "1000-01-01"}, {"only_time": "true"}],
-            "endClockTime": [{"replace_value": "1000-01-01"}, {"only_time": "true"}],
+            "startClockTime": [{"replace_value": "1000-01-01"}, {"only_time": True}],
+            "endClockTime": [{"replace_value": "1000-01-01"}, {"only_time": True}],
         },
         "FiveMinuteSection": {
-            "startClockTime": [{"replace_value": "1000-01-01"}, {"only_time": "true"}],
-            "endClockTime": [{"replace_value": "1000-01-01"}, {"only_time": "true"}],
+            "startClockTime": [{"replace_value": "1000-01-01"}, {"only_time": True}],
+            "endClockTime": [{"replace_value": "1000-01-01"}, {"only_time": True}],
         },
-        "Item": {"timeStamp": [{"replace_value": "1000-01-01"}, {"only_time": "true"}]},
+        "Item": {"timeStamp": [{"replace_value": "1000-01-01"}, {"only_time": True}]},
         "ProcessingJob": {
             "logfile": "exec10001010T100010Z_job00000001-10001010_101010_100100.upl.log"
         },
         "ResourceSnapshot": {
-            "timelocal": [{"replace_value": "1000-01-01"}, {"only_time": "true"}],
-            "timegmt": [{"replace_value": "1000-01-01"}, {"only_time": "true"}],
+            "timelocal": [{"replace_value": "1000-01-01"}, {"only_time": True}],
+            "timegmt": [{"replace_value": "1000-01-01"}, {"only_time": True}],
         },
     }
 
@@ -76,19 +76,17 @@ class AnonymizationPipeline(Pipeline):
         if replacements_json_dict:
             replacements = json.load(open(replacements_json_dict, "r"))
 
-        input_set_path = os.path.join(project.path, "annotations", input_set, "raw")
-        output_set_path = os.path.join(project.path, "annotations", output_set, "raw")
+        input_set_path = project.path / ANNOTATIONS / input_set / RAW
+        output_set_path = project.path / ANNOTATIONS / output_set / RAW
 
-        if os.path.exists(output_set_path):
+        if output_set_path.exists():
             raise Exception("destination {} already exists".format(output_set_path))
 
-        its_files = glob.glob(os.path.join(input_set_path, "**/*.*"), recursive=True)
+        its_files = [f for f in input_set_path.rglob('*') if f.is_file()]
         for its in its_files:
             inFile = its
-            outFile = os.path.join(
-                output_set_path, its[len(os.path.join(input_set_path, "")) :]
-            )
-            os.makedirs(os.path.dirname(outFile), exist_ok=True)
+            outFile = output_set_path / its.relative_to(input_set_path)
+            outFile.parent.mkdir(parents=True, exist_ok=True)
 
             with open(inFile, "r") as inF:
                 with open(outFile, "w") as outF:
@@ -98,8 +96,10 @@ class AnonymizationPipeline(Pipeline):
                                 r"<{}\b".format(node), line
                             ):  # word boundary is important here
                                 for name, value in replacements[node].items():
+                                    print(value)
+                                    print(isinstance(value, list))
                                     if isinstance(value, list):
-                                        if bool(value[1]["only_time"]) is True:
+                                        if value[1]["only_time"] is True:
                                             line = re.sub(
                                                 r'{}="[0-9\-]*'.format(name),
                                                 r'{}="{}'.format(
@@ -108,12 +108,18 @@ class AnonymizationPipeline(Pipeline):
                                                 line,
                                             )
                                             continue
-
-                                    line = re.sub(
-                                        r'{}="[a-zA-Z0-9_.:\-]*"'.format(name),
-                                        r'{}="{}"'.format(name, value),
-                                        line,
-                                    )
+                                        else:
+                                            line = re.sub(
+                                                r'{}="[a-zA-Z0-9_.:\-]*"'.format(name),
+                                                r'{}="{}"'.format(name, value[0]["replace_value"]),
+                                                line,
+                                            )
+                                    else:
+                                        line = re.sub(
+                                            r'{}="[a-zA-Z0-9_.:\-]*"'.format(name),
+                                            r'{}="{}"'.format(name, value),
+                                            line,
+                                        )
                         outF.write(line)
 
     @staticmethod

@@ -626,6 +626,8 @@ class ConversationsSpecificationPipeline(Pipeline):
         with open(parameters_input, "r") as stream:
             try:
                 parameters = yaml.safe_load(stream)
+                if parameters is None:
+                    raise ValueError("the parameter file {} is empty".format(parameters_input))
                 if 'parameters' in parameters:
                     parameters = parameters['parameters']
             except yaml.YAMLError as exc:

@@ -113,7 +113,8 @@ def peak_hour_metric(empty_value=0) -> callable:
            'peak_'
             """
         @functools.wraps(function)
-        def new_func(segments: pd.DataFrame, duration: int, **kwargs):
+        def new_func(og_segments: pd.DataFrame, duration: int, **kwargs):
+            segments = og_segments.copy()
             # time to consider for periods, here 1h by default, else put it in kwargs
             period_time = 3600000 if 'period_time' not in kwargs else kwargs['period_time']
             periods = duration // period_time  # number of hours to consider
@@ -573,7 +574,7 @@ def lp_dur(segments: pd.DataFrame, duration: int, **kwargs) -> float:
             value = np.nan
     else:
         raise ValueError(
-            "the {} set does not have the necessary columns for this metric, choose a set that contains either ["
+            f"the {segments.iloc[0]['set']} set does not have the necessary columns for this metric, choose a set that contains either ["
             "vcm_type] or [child_cry_vfx_len,utterances_length]")
     return value
 

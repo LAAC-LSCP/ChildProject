@@ -44,6 +44,8 @@ class AudioProcessor(ABC):
         self.project = project
         self.name = name
         self.threads = int(threads)
+        if self.threads == 0:
+            self.threads = mp.cpu_count()
         self.recordings = Pipeline.recordings_from_list(recordings)
 
         self.input_profile = input_profile
@@ -100,9 +102,9 @@ class AudioProcessor(ABC):
             recordings = recordings_list[recordings_list['recording_type'].isin(self.MEDIA_TYPES)]
 
             if recordings_list.shape[0] > recordings.shape[0]:
-                logger_annotations.warning(f"{recordings_list.shape[0] - recordings.shape[0]} recordings were\
-                 skipped because they can't beprocessed by this pipeline as they do not match the type: \
-                 {self.MEDIA_TYPES}")
+                logger_annotations.warning(f"{recordings_list.shape[0] - recordings.shape[0]} recording(s) were "
+                f"skipped because they can't be processed by this pipeline as they do not match the type: "
+                f"{self.MEDIA_TYPES}")
         else:
             recordings = recordings_list
 
@@ -119,11 +121,11 @@ class AudioProcessor(ABC):
                     self.process_recording, recordings.to_dict("records")
                 )
 
-        previously_converted = self.read_metadata()
-        self.converted = pd.concat(self.converted)
-
         if not len(self.converted):
             return
+
+        previously_converted = self.read_metadata()
+        self.converted = pd.concat(self.converted)
 
         self.converted.set_index(
             ["original_filename", "converted_filename"], inplace=True
@@ -416,12 +418,18 @@ class ChannelMapper(AudioProcessor):
 
         signal, sr = librosa.load(original_file, sr=None, mono=False)
 
-        if self.channels.shape[1] != signal.shape[0]:
+        if len(signal.shape) < 2:
+            channel_count = 1
+            signal = (signal,)
+        else:
+            channel_count = signal.shape[0]
+
+        if self.channels.shape[1] != channel_count:
             logger_annotations.error(
                 "skipping '%s' due to channel mismatch (expected %d channels, got %d)", 
                 recording["recording_filename"], 
                 self.channels.shape[1], 
-                signal.shape[0],
+                channel_count,
                 )
             
             return df.assign(success=False)

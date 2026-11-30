@@ -697,6 +697,8 @@ class MetricsPipeline(Pipeline):
         self.destination = destination
         #build a dictionary with all parameters used
         parameters = locals()
+        parameters['path'] = str(parameters['path'])
+        parameters['destination'] = str(parameters['destination'])
         parameters = {
             key: parameters[key]
             for key in parameters
@@ -821,6 +823,8 @@ class MetricsSpecificationPipeline(Pipeline):
         with open(parameters_input, "r") as stream:
             try:
                 parameters = yaml.safe_load(stream)
+                if parameters is None:
+                    raise ValueError("the parameter file {} is empty".format(parameters_input))
                 if 'parameters' in parameters: parameters = parameters['parameters']
             except yaml.YAMLError as exc:
                 raise yaml.YAMLError("parsing of the parameters file {} failed. See above exception for more details".format(parameters_input)) from exc

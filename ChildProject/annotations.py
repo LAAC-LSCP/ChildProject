@@ -779,14 +779,14 @@ class AnnotationManager:
         :param overwrite: overwrite the existing destination if it already exists
         :type overwrite: bool, optional
         """
-        file_path = Path(src_path)
+        file_path = Path(src_path).resolve()
         target_path = Path(dst_file)
         assert not target_path.is_absolute(), "parameter dst_file must be a relative path"
 
         destination = self.project.path / ANNOTATIONS / set / RAW / target_path
+        assert not destination.is_symlink(), f"target destination {destination} is annexed data in the dataset, please unlock it if you want to change its content"
         assert (self.project.path / ANNOTATIONS / set / RAW).resolve() in destination.resolve().parents, f"target destination {destination} is outside the raw annotation set, aborting"
         assert overwrite or not destination.exists(), f"target destination {destination} already exists, to overwrite it anyway, put the parameter overwrite as True"
-        assert not destination.is_symlink(), f"target destination {destination} is annexed data in the dataset, please unlock it if you want to change its content"
 
         if file_path.suffixes[-1] != target_path.suffixes[-1]:
             logger_annotations.warning(
@@ -814,8 +814,8 @@ class AnnotationManager:
         assert not file_path.is_absolute(), "parameter file must be a relative path"
         destination = self.project.path / ANNOTATIONS / set / RAW / file_path
 
-        assert (self.project.path / ANNOTATIONS / set / RAW).resolve() in destination.resolve().parents, f"target file {destination} is outside the raw annotation set, aborting"
         assert not destination.is_symlink(), f"target file {destination} is annexed data in the dataset, please unlock it if you want to remove it"
+        assert (self.project.path / ANNOTATIONS / set / RAW).resolve() in destination.resolve().parents, f"target file {destination} is outside the raw annotation set, aborting"
 
         destination.unlink()
 
@@ -842,7 +842,7 @@ class AnnotationManager:
             annotations[annotations['recording_filename'] == new_recording_filename],
             labels=['recording_filename', 'set'])
         if ovl[ovl == True].shape[0] == 0:
-            self.annotations = annotations
+            self.annotations = annotations.reset_index(drop=True)
             self.write()
             return new_recording_filename
         else:
@@ -870,6 +870,23 @@ class AnnotationManager:
             return [error_message], []
 
         return segments.validate()
+
+    def validate_index(self):
+        """Validate the indeex of annotations for errors
+
+        :return: errors and warnings of the index
+        :rtype: tuple(str, str)
+        """
+        assert isinstance(self.annotations, pd.DataFrame), f"Index is not loaded use .read() to load it from file"
+        table = IndexTable(
+            "index",
+            columns=self.INDEX_COLUMNS,
+            validator=AnnotationManager.AnnotationIndexValidator,
+        )
+        table.df = self.annotations
+        errors, warnings = table.validate()
+           
+        return errors, warnings
 
     def validate(
         self, annotations: pd.DataFrame = None, threads: int = 0
@@ -906,9 +923,10 @@ class AnnotationManager:
         """Update the annotations index,
         while enforcing its good shape.
         """
-        self.annotations.loc[:,["time_seek", "range_onset", "range_offset"]].fillna(
-            0, inplace=True
-        )
+        errors, warnings = self.validate_index()
+        assert len(errors) == 0, f"Current annotation index presents {len(errors)} error(s) and cannot be written"
+        ", use .validate_index() for a complete list of errors and warnings"
+
         self.annotations[
             ["time_seek", "range_onset", "range_offset"]
         ] = self.annotations[["time_seek", "range_onset", "range_offset"]].astype(np.int64)
@@ -1012,8 +1030,11 @@ class AnnotationManager:
                             (self.annotations['range_offset'] > annotation['range_onset'])
                             ]
         if ovl_annots.shape[0] > 0:
-            array_tup = list(ovl_annots[['set','recording_filename','range_onset', 'range_offset']].itertuples(index=False, name=None))
-            annotation["error"] = f"importation for set <{annotation['set']}> recording <{annotation['recording_filename']}> from {annotation['range_onset']} to {annotation['range_offset']} cannot continue because it overlaps with these existing annotation lines: {array_tup}"
+            array_tup = list(ovl_annots[['set','recording_filename','range_onset', 'range_offset']].astype(
+                {'range_onset': int, 'range_offset': int}).itertuples(index=False, name=None))
+            annotation["error"] = (f"importation for set <{annotation['set']}> recording <{annotation['recording_filename']}>"
+            f" from {annotation['range_onset']} to {annotation['range_offset']} cannot continue because it overlaps with these"
+            f" existing annotation lines: {array_tup}")
             logger_annotations.error("Error: %s", annotation['error'])
             #(f"Error: {annotation['error']}")
             annotation["imported_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -1031,10 +1052,32 @@ class AnnotationManager:
 
         try:
             if callable(import_function):
+                if annotation_format not in [*converters.keys(), 'custom', 'NA']:
+                    raise ValueError(
+                        "Unrecognized format {}. Use 'custom' for formats unknown to the package".format(annotation_format)
+                    )
                 df = import_function(path)
+                if not isinstance(df, pd.DataFrame):
+                    raise ValueError(
+                        "provided import_function {} did not return a dataframe, it must return one".format(
+                            getattr(import_function, '__name__', repr(import_function)))
+                    )
+                has_incorrect_cols = (
+                    "segment_onset" not in df.columns or
+                    "segment_offset" not in df.columns or
+                    ((not pd.api.types.is_integer_dtype(df['segment_onset'].dtype) or
+                    not pd.api.types.is_integer_dtype(df['segment_offset'].dtype)) and not df.empty)
+                )
+                if has_incorrect_cols:
+                    raise ValueError(
+                        "provided import_function <{}> return dataframe does not contain integer columns <segment_onset> and <segment_offset>".format(
+                            getattr(import_function, '__name__', repr(import_function)[:20] + '...' if len(repr(import_function)) > 20 else ''))
+                    )        
             elif annotation_format in converters:
                 converter = converters[annotation_format]
                 df = converter.convert(path, filter, **params)
+                df["segment_onset"] = df["segment_onset"].astype(np.int64)
+                df["segment_offset"] = df["segment_offset"].astype(np.int64)
             else:
                 raise ValueError(
                     "file format '{}' unknown for '{}'".format(annotation_format, path)
@@ -1042,6 +1085,8 @@ class AnnotationManager:
         except:
             annotation["error"] = traceback.format_exc()
             logger_annotations.error("An error occurred while processing '%s'", path, exc_info=True)
+            annotation["imported_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            return annotation
 
         if df is None or not isinstance(df, pd.DataFrame):
             annotation["imported_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -1150,6 +1195,9 @@ class AnnotationManager:
                 )
             )
 
+        # assert input_processed["format"].isin([*converters.keys(), "NA", "custom"]).all(), (
+        #     f"Unknown format(s) {input_processed[~input_processed["format"].isin([*converters.keys(), "NA", "custom"])]['format'].unique()}"
+        #     ". Use custom if you are using a custom format unknown to the package")
         builtin = input_processed[input_processed["format"].isin(converters.keys())]
         if not builtin["format"].map(lambda f: converters[f].THREAD_SAFE).all():
             logger_annotations.warning("warning: some of the converters do not support multithread importation; running on 1 thread")
@@ -1197,7 +1245,7 @@ class AnnotationManager:
             errors = None
 
         #self.read()
-        self.annotations = pd.concat([self.annotations, imported], sort=False)
+        self.annotations = pd.concat([self.annotations, imported], sort=False).reset_index(drop=True)
         #at this point, 2 lines with same set and annotation_filename can happen if specified overwrite,
         # dropping duplicates remove the first importation and keeps the more recent one
         self.annotations = self.annotations.sort_values('imported_at').drop_duplicates(subset=["set","recording_filename","range_onset","range_offset"], keep='last')
@@ -1271,11 +1319,11 @@ class AnnotationManager:
             array_tup = list(
                 ovl_annots[['set', 'recording_filename', 'range_onset', 'range_offset']].itertuples(index=False,
                                                                                                     name=None))
-            annotation_result["error"] = f"derivation for set <{output_set}> recording \
-            <{annotation['recording_filename']}> from {annotation['range_onset']} to {annotation['range_offset']} \
-            cannot continue because it overlaps with these existing annotation lines: {array_tup} . You could try \
-            removing entirely the set and trying again."
-            logger_annotations.error("Error: %s", annotation['error'])
+            annotation_result["error"] = (f"derivation for set <{output_set}> recording "
+            "<{annotation['recording_filename']}> from {annotation['range_onset']} to {annotation['range_offset']} "
+            "cannot continue because it overlaps with these existing annotation lines: {array_tup} . You could try "
+            "removing entirely the set and trying again.")
+            logger_annotations.error("Error: %s", annotation_result['error'])
             # (f"Error: {annotation['error']}")
             annotation_result["imported_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             return annotation_result
@@ -1288,7 +1336,7 @@ class AnnotationManager:
 
         def bad_derivation(annotation_dict, msg_err, error, path_file):
             annotation_dict["error"] = traceback.format_exc()
-            logger_annotations.error("An error occurred while processing '%s': %s", path_file, msg_err, exc_info=True)
+            logger_annotations.error("An error occurred while processing '%s'", path_file)
             annotation_dict["imported_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             return annotation_dict
 
@@ -1490,7 +1538,7 @@ class AnnotationManager:
 
         # here we add the new lines of imported annotations to the annotations.csv file
         #self.read()
-        self.annotations = pd.concat([self.annotations, imported], sort=False)
+        self.annotations = pd.concat([self.annotations, imported], sort=False).reset_index(drop=True)
         # at this point, 2 lines with same set and annotation_filename can happen if specified overwrite,
         # dropping duplicates remove the first importation and keeps the more recent one
         self.annotations = self.annotations.sort_values('imported_at').drop_duplicates(
@@ -1500,7 +1548,7 @@ class AnnotationManager:
             try:
                 self._write_set_metadata(output_set, set_metadata, output_as_path)
             except Exception as e:
-                logger.error(f"Could not write set metadata for {output_set}")
+                logger_annotations.error(f"Could not write set metadata for {output_set}")
 
         if output_as_path:
             # At this point the outputs are where they need to be, but the below functions will not run
@@ -1534,18 +1582,19 @@ class AnnotationManager:
         """
         subsets = []
 
-        path = self.project.path / "annotations" / annotation_set
-        candidates = list(set([f.name for f in path.iterdir()]) - {"raw", "converted"})
-        for candidate in candidates:
-            subset = Path(annotation_set) / candidate
+        path = self.project.path / ANNOTATIONS / annotation_set
+        if path.exists():
+            candidates = list(set([f.name for f in path.iterdir()]) - {"raw", "converted"})
+            for candidate in candidates:
+                subset = Path(annotation_set) / candidate
 
-            if not (self.project.path / ANNOTATIONS / subset).is_dir():
-                continue
+                if not (self.project.path / ANNOTATIONS / subset).is_dir():
+                    continue
 
-            subsets.append(subset.as_posix())
+                subsets.append(subset.as_posix())
 
-            if recursive:
-                subsets.extend(self.get_subsets(subset))
+                if recursive:
+                    subsets.extend(self.get_subsets(subset))
 
         return subsets
 
@@ -1572,7 +1621,7 @@ class AnnotationManager:
             logger_annotations.info("could not delete '%s', as it does not exist (yet?)", path)
             pass
 
-        self.annotations = self.annotations[self.annotations["set"] != annotation_set]
+        self.annotations = self.annotations[self.annotations["set"] != annotation_set].reset_index(drop=True)
         self._read_sets_metadata()
         self.write()
 
@@ -1608,24 +1657,24 @@ class AnnotationManager:
         new_path = self.project.path / ANNOTATIONS / new_set
 
         if not current_path.exists():
-            raise Exception("'{}' does not exists, aborting".format(current_path))
+            raise FileNotFoundError("No such file or directory: '{}'".format(current_path))
 
         if new_path.exists():
             if (new_path / RAW).exists():
-                raise Exception("raw folder '{}' already exists, aborting".format(new_path / RAW))
+                raise FileExistsError("raw folder '{}' already exists, aborting".format(new_path / RAW))
             if (new_path / CONVERTED).exists():
-                raise Exception("converted folder '{}' already exists, aborting".format(new_path / CONVERTED))
+                raise FileExistsError("converted folder '{}' already exists, aborting".format(new_path / CONVERTED))
 
         if self.annotations[self.annotations["set"] == new_set].shape[0] > 0:
-            raise Exception("'{}' set already exists in the index".format(new_set))
+            raise ValueError("'{}' set already exists in the index".format(new_set))
 
         if (
             self.annotations[self.annotations["set"] == annotation_set].shape[0] == 0
             and not ignore_errors
             and not recursive
         ):
-            raise Exception(
-                "set '{}' have no indexed annotation, aborting. use --ignore_errors to force"
+            raise ValueError(
+                "set '{}' have no indexed annotation, aborting. use ignore_errors to force".format(annotation_set)
             )
 
         subsets = []
@@ -1671,6 +1720,7 @@ class AnnotationManager:
                 return ','.join(res)
 
             self.annotations.loc[matches, 'merged_from'] = merged_from[matches].apply(partial(update_mf, old=annotation_set,new=new_set))
+        self.annotations = self.annotations.reset_index(drop=True)
         self.write()
 
         return self
@@ -1687,7 +1737,7 @@ class AnnotationManager:
         :type left_columns: list[str]
         :param right_columns: list of the columns to include from the right set
         :type right_columns: list[str]
-        :param columns: additional columns to add to the segments, key is the column name
+        :param columns: additional columns to add to the segments, key is the column name value is the value given to all lines. if column already exists, it is ignored
         :type columns: dict
         :param output_set: name of the set to save the new merged files into
         :type output_set: str
@@ -1737,9 +1787,6 @@ class AnnotationManager:
             right_annotations = right_annotations[right_annotations['annotation_filename'].isin(
                 annotations['right_annotation_filename'].to_list())]
 
-        for key in columns:
-            annotations[key] = columns[key]
-
         annotations["set"] = output_set
 
         # check the presence of the converted files in the left_set
@@ -1761,16 +1808,16 @@ class AnnotationManager:
         ]
 
         if left_missing_annotations:
-            raise Exception(
+            raise FileNotFoundError(
                 "the following annotations from the left set are missing: {}".format(
-                    ",".join(left_missing_annotations)
+                    ",".join([str(f) for f in left_missing_annotations])
                 )
             )
 
         if right_missing_annotations:
-            raise Exception(
+            raise FileNotFoundError(
                 "the following annotations from the right set are missing: {}".format(
-                    ",".join(right_missing_annotations)
+                    ",".join([str(f) for f in right_missing_annotations])
                 )
             )
 
@@ -1814,6 +1861,10 @@ class AnnotationManager:
         output_segments.drop(
             columns=["raw_filename_x", "raw_filename_y", "time_seek"], inplace=True
         )
+
+        for key in columns:
+            if key not in output_segments.columns:
+                output_segments[key] = columns[key]
 
         # drop unused columns, get the correct datetime and store it in imported_at
         annotations.drop(columns=['right_annotation_filename', 'left_annotation_filename'], inplace=True)
@@ -1877,7 +1928,7 @@ class AnnotationManager:
         :type full_set_merge: bool
         :param skip_existing: The merge will skip already existing lines in the merged set. So both the annotation index and resulting converted csv will not change for those lines
         :type skip_existing: bool
-        :param columns: Additional columns to add to the resulting converted annotations.
+        :param columns: Additional columns to add to the resulting converted annotations segments. keys are columns and value are segments values
         :type columns: dict
         :param recording_filter: set of recording_filenames to merge.
         :type recording_filter: set[str]
@@ -1972,7 +2023,8 @@ class AnnotationManager:
         annotations.fillna({"raw_filename": "NA"}, inplace=True)
 
         # if annotations.csv can have duplicate entries with same converted filename and is normal, check this https://stackoverflow.com/a/45927402 and change the code
-        self.annotations = pd.concat([self.annotations, annotations], sort=False).drop_duplicates(subset=['set','recording_filename','annotation_filename'], keep='last')
+        self.annotations = pd.concat([self.annotations, annotations], sort=False).drop_duplicates(
+            subset=['set','recording_filename','annotation_filename'], keep='last').reset_index(drop=True)
 
         # This block takes metadata in the left, right set or uses empty metadata for the merged set
         assert self.sets.index.is_unique, "Found duplicated set metadata"
@@ -1992,7 +2044,7 @@ class AnnotationManager:
             try:
                 self._write_set_metadata(output_set, new_set_meta)
             except Exception as e:
-                logger.error(f"Could not write set metadata for {output_set}")
+                logger_annotations.error(f"Could not write set metadata for {output_set}")
         self._read_sets_metadata()
 
         return self
@@ -2060,6 +2112,7 @@ class AnnotationManager:
         :return: dataframe of all the segments merged (as specified in :ref:`format-annotations-segments`), merged with ``annotations``
         :rtype: pd.DataFrame
         """
+        annotations = annotations.copy()
         assert_dataframe("annotations", annotations)
         assert_columns_presence(
             "annotations",
@@ -2374,6 +2427,7 @@ class AnnotationManager:
         both values will be set to NaT.
         :rtype: pd.DataFrame
         """
+        segments = segments.copy()
 
         assert_dataframe("segments", segments)
         assert_columns_presence(
@@ -2511,6 +2565,7 @@ class AnnotationManager:
         :return: Dataframe of the clipped segments
         :rtype: pd.DataFrame
         """
+        segments = segments.copy()
         assert_dataframe("segments", segments)
         assert_columns_presence(
             "segments", segments, {"segment_onset", "segment_offset"}
@@ -2543,5 +2598,5 @@ class AnnotationManager:
                 for combination in metadata_field.annotation_columns:
                     if all([column in columns for column in combination]):
                         meta_content[metadata_field.name] = 'Y'
-                    break
+                        break
         return meta_content
