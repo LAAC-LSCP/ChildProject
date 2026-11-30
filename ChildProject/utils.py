@@ -213,7 +213,11 @@ def get_audio_duration(filename: Path) -> float:
 
 #reads a wav file for a given start point and duration (both in seconds)
 def read_wav(filename, start_s, length_s):
+    import magic
     import librosa
+    mime = magic.Magic(mime=True)
+    media_type = mime.from_file(filename)
+    assert media_type in ['audio/vnd.wav', 'audio/vnd.wave', 'audio/wave', 'audio/x-pn-wav', 'audio/x-wav'], f"Given file {filename} is not of mime type wav"
     #we use librosa because it supports more codecs and is less likely to crash on an unsual encoding
     y,sr = librosa.load(filename, sr=None,mono=False, offset=start_s, duration = length_s)
     channels = 1 if len(y.shape) == 1 else y.shape[0]

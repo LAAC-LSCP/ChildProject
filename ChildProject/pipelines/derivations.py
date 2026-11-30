@@ -163,8 +163,12 @@ class AcousticDerivator(Derivator):
                segments: pd.DataFrame,
               ) -> pd.DataFrame:
         recording = project.get_recording_path(metadata['recording_filename'], profile=self.profile)
+        import magic
+        mime = magic.Magic(mime=True)
         try:
             file_sr = librosa.get_samplerate(recording)
+            media_type = mime.from_file(recording).split('/')[0]
+            assert media_type == 'audio' 
         except Exception as e:
             raise ValueError(f"Could not load audio from {recording}. Make sure it exists and is an audio files as "
             "acoustic derivation can only be carried out on audio files, alternatively, select an audio converted profile")
