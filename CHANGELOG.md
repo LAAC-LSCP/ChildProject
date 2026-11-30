@@ -12,7 +12,7 @@ All notable changes to this project will be documented in this file.
 
 - recording metadata now require a new field recording_type (accepts video or audio)
 
-## [0.4.7]
+## [0.4.7] 2026-11-18
 
 ### Modified
 
