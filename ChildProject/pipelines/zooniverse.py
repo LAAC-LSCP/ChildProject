@@ -20,7 +20,7 @@ from yaml import dump
 
 from functools import partial
 
-import matplotlib.pyplot as plt
+from matplotlib.figure import Figure
 from matplotlib.ticker import ScalarFormatter
 from numpy import log10
 
@@ -42,21 +42,21 @@ from typing import Tuple
 import time
 
 CHUNKS_DTYPES = {
-    'recording_filename':  'string',
-    'onset': int,
-    'offset': int,
-    'segment_onset': int,
-    'segment_offset': int,
-    'wav': 'string',
-    'mp3': 'string',
-    'date_extracted': 'string',
-    'uploaded': 'boolean',
-    'project_id': 'Int64',
-    'subject_set': 'string',
-    'zooniverse_id': 'Int64',
-    'keyword': 'string',
-    'subject_set_id': 'Int64',
-    'dataset' : 'string',
+    "recording_filename": "string",
+    "onset": int,
+    "offset": int,
+    "segment_onset": int,
+    "segment_offset": int,
+    "wav": "string",
+    "mp3": "string",
+    "date_extracted": "string",
+    "uploaded": "boolean",
+    "project_id": "Int64",
+    "subject_set": "string",
+    "zooniverse_id": "Int64",
+    "keyword": "string",
+    "subject_set_id": "Int64",
+    "dataset": "string",
 }
 
 # Create a logger for the module (file)
@@ -64,9 +64,23 @@ logger_annotations = logging.getLogger(__name__)
 # messages are propagated to the higher level logger (ChildProject), used in cmdline.py
 logger_annotations.propagate = True
 
+
 def pad_interval(
     onset: int, offset: int, chunks_length: int, chunks_min_amount: int = 1
 ) -> Tuple[int, int]:
+    """Pad an interval so that its length is a multiple of the chunks length.
+
+    :param onset: onset of the interval
+    :type onset: int
+    :param offset: offset of the interval
+    :type offset: int
+    :param chunks_length: length of the chunks
+    :type chunks_length: int
+    :param chunks_min_amount: minimum amount of chunks, defaults to 1
+    :type chunks_min_amount: int, optional
+    :return: padded onset and offset
+    :rtype: Tuple[int, int]
+    """
     length = offset - onset
 
     target_length = chunks_length * max(
@@ -79,9 +93,24 @@ def pad_interval(
 
 
 class Chunk:
+    """Chunk of a recording, extracted from a segment."""
+
     def __init__(
         self, recording_filename, onset, offset, segment_onset, segment_offset
     ):
+        """Create a chunk.
+
+        :param recording_filename: recording of the chunk
+        :type recording_filename: str
+        :param onset: onset of the chunk
+        :type onset: int
+        :param offset: offset of the chunk
+        :type offset: int
+        :param segment_onset: onset of the segment the chunk comes from
+        :type segment_onset: int
+        :param segment_offset: offset of the segment the chunk comes from
+        :type segment_offset: int
+        """
         self.recording_filename = recording_filename
         self.onset = onset
         self.offset = offset
@@ -90,6 +119,12 @@ class Chunk:
         self.segment_offset = segment_offset
 
     def getbasename(self, extension) -> str:
+        """Return the filename of the chunk.
+
+        :param extension: extension of the file
+        :type extension: str
+        :rtype: str
+        """
         return "{}_{}_{}.{}".format(
             os.path.splitext(self.recording_filename.replace("/", "_"))[0],
             self.onset,
@@ -97,8 +132,12 @@ class Chunk:
             extension,
         )
 
+
 class ZooniversePipeline(Pipeline):
+    """Pipeline extracting, uploading and retrieving the classifications of chunks on Zooniverse."""
+
     def __init__(self):
+        """Create the pipeline."""
         self.chunks = []
 
     def get_credentials(self, login: str = "", pwd: str = "") -> Tuple[str, str]:
@@ -134,42 +173,71 @@ class ZooniversePipeline(Pipeline):
         return (self.zooniverse_login, self.zooniverse_pwd)
 
     def _split_recording(self, segments: pd.DataFrame) -> list:
-        
-        #from raw sound data and sampling rate, build the spectrogram as a matplotlib figure and return it
-        def _create_spectrogram(data,sr):
-            snd = Sound(data,sampling_frequency=sr)
+        """Split the segments of a recording into chunks and export their audio and spectrogram.
+
+        :param segments: segments of a single recording
+        :type segments: pd.DataFrame
+        :return: chunks
+        :rtype: list
+        """
+
+        # from raw sound data and sampling rate, build the spectrogram as a matplotlib figure and return it
+        def _create_spectrogram(data, sr):
+            """Build the figure of the spectrogram and oscillogram of a sound.
+
+            :param data: audio samples
+            :param sr: sampling rate
+            :type sr: int
+            :return: figure
+            :rtype: matplotlib.figure.Figure
+            """
+            snd = Sound(data, sampling_frequency=sr)
             # this parameters were chosen to output a spectrogram useful for zooniverse applications (short sounds from babies) we did not feel the need to have flexibility on them
-            spectrogram = snd.to_spectrogram(window_length=0.0075,maximum_frequency=8000, time_step= 0.0001 ,frequency_step = 0.1,window_shape= SpectralAnalysisWindowShape.GAUSSIAN)
-            
-            fig = plt.figure(figsize=(12, 6.75)) #size of the image, we chose 1200x675 pixels for a better display on zooniverse
-            gs = fig.add_gridspec(2, hspace=0, height_ratios=[1, 3]) #2 plots (spectrogram 3x bigger than oscillogram)
+            spectrogram = snd.to_spectrogram(
+                window_length=0.0075,
+                maximum_frequency=8000,
+                time_step=0.0001,
+                frequency_step=0.1,
+                window_shape=SpectralAnalysisWindowShape.GAUSSIAN,
+            )
+
+            fig = Figure(
+                figsize=(12, 6.75)
+            )  # size of the image, we chose 1200x675 pixels for a better display on zooniverse
+            gs = fig.add_gridspec(
+                2, hspace=0, height_ratios=[1, 3]
+            )  # 2 plots (spectrogram 3x bigger than oscillogram)
             axs = gs.subplots(sharex=True)
-            
-            #scpectrogram plot
-            dynamic_range=65
+
+            # scpectrogram plot
+            dynamic_range = 65
             X, Y = spectrogram.x_grid(), spectrogram.y_grid()
             sg_db = 10 * log10(spectrogram.values)
-            axs[1].pcolormesh(X, Y, sg_db, vmin=sg_db.max() - dynamic_range, cmap='Greys')
+            axs[1].pcolormesh(
+                X, Y, sg_db, vmin=sg_db.max() - dynamic_range, cmap="Greys"
+            )
             axs[1].set_ylim([spectrogram.ymin, spectrogram.ymax])
             axs[1].set_xlabel("time [s]")
             axs[1].set_ylabel("frequency [Hz]")
-            axs[1].tick_params( labelright=True)
+            axs[1].tick_params(labelright=True)
             axs[1].set_xlim([snd.xmin, snd.xmax])
-            
-            #oscillogram plot
+
+            # oscillogram plot
             axs[0].plot(snd.xs(), snd.values.T, linewidth=0.5)
             axs[0].set_xlim([snd.xmin, snd.xmax])
             axs[0].set_ylabel("amplitude")
-            
-            #remove overlapping labels
+
+            # remove overlapping labels
             ticks = axs[0].yaxis.get_major_ticks()
-            if len(ticks) : ticks[0].label1.set_visible(False)
-            if len(ticks) > 1 : ticks[1].label1.set_visible(False)
-            
+            if len(ticks):
+                ticks[0].label1.set_visible(False)
+            if len(ticks) > 1:
+                ticks[1].label1.set_visible(False)
+
             fig.tight_layout()
-            
+
             return fig
-        
+
         segments = segments.to_dict(orient="records")
         chunks = []
 
@@ -179,7 +247,6 @@ class ZooniversePipeline(Pipeline):
         audio = AudioSegment.from_file(source)
 
         logger_annotations.info("extracting chunks from %s...", source)
-
 
         for segment in segments:
             original_onset = int(segment["segment_onset"])
@@ -193,7 +260,9 @@ class ZooniversePipeline(Pipeline):
                 )
 
                 if onset < 0:
-                    logger_annotations.warning("skipping chunk with negative onset (%s)",onset)
+                    logger_annotations.warning(
+                        "skipping chunk with negative onset (%s)", onset
+                    )
                     continue
 
                 intervals = [
@@ -203,7 +272,7 @@ class ZooniversePipeline(Pipeline):
             else:
                 intervals = [(onset, offset)]
 
-            for (onset, offset) in intervals:
+            for onset, offset in intervals:
                 chunk = Chunk(
                     segment["recording_filename"],
                     onset,
@@ -215,38 +284,45 @@ class ZooniversePipeline(Pipeline):
                 # audio = AudioSegment.from_file(source, start_second=chunk.onset / 1000,
                 #                                duration=(chunk.offset - chunk.onset) / 1000,
                 #                                channels=1)
-                chunk_audio = audio[chunk.onset:chunk.offset].fade_in(10).fade_out(10)
+                chunk_audio = audio[chunk.onset : chunk.offset].fade_in(10).fade_out(10)
 
                 wav = os.path.join(self.destination, "chunks", chunk.getbasename("wav"))
                 mp3 = os.path.join(self.destination, "chunks", chunk.getbasename("mp3"))
 
                 if os.path.exists(wav) and os.path.getsize(wav) > 0:
-                    logger_annotations.warning("%s already exists, exportation skipped.", wav)
+                    logger_annotations.warning(
+                        "%s already exists, exportation skipped.", wav
+                    )
                 else:
                     chunk_audio.export(wav, format="wav")
 
                 if os.path.exists(mp3) and os.path.getsize(mp3) > 0:
-                    logger_annotations.warning("%s already exists, exportation skipped.", mp3)
+                    logger_annotations.warning(
+                        "%s already exists, exportation skipped.", mp3
+                    )
                 else:
                     chunk_audio.export(mp3, format="mp3")
-                    
+
                 if self.spectro:
-                    png = os.path.join(self.destination, "chunks", chunk.getbasename("png"))
-                    
-                    #convert pydub sound data into raw data that the parselmouth library can use
+                    png = os.path.join(
+                        self.destination, "chunks", chunk.getbasename("png")
+                    )
+
+                    # convert pydub sound data into raw data that the parselmouth library can use
                     bit_depth = chunk_audio.sample_width * 8
                     array_type = get_array_type(bit_depth)
-                    
+
                     sound = array.array(array_type, chunk_audio._data)
                     sr = chunk_audio.frame_rate
-                    fig = _create_spectrogram(sound,sr) #create the plot figure
-                    
+                    fig = _create_spectrogram(sound, sr)  # create the plot figure
+
                     if os.path.exists(png) and os.path.getsize(png) > 0:
-                        logger_annotations.warning("%s already exists, exportation skipped.", png)
+                        logger_annotations.warning(
+                            "%s already exists, exportation skipped.", png
+                        )
                     else:
                         fig.savefig(png)
-                    plt.close(fig)
-                        
+
                 chunks.append(chunk)
 
         return chunks
@@ -262,7 +338,7 @@ class ZooniversePipeline(Pipeline):
         spectrogram: bool = False,
         profile: str = "",
         threads: int = 1,
-        **kwargs
+        **kwargs,
     ) -> Tuple[str, str]:
         """extract-audio chunks based on a list of segments and prepare them for upload
         to zooniverse.
@@ -283,7 +359,7 @@ class ZooniversePipeline(Pipeline):
         :type spectrogram: bool, optional
         :param profile: recording profile to extract from. If undefined, raw recordings will be used.
         :type profile: str
-        :param threads: amount of threads to run-on, defaults to 0
+        :param threads: amount of threads to run-on, defaults to 1
         :type threads: int, optional
         :return: path of the extract and path of parameter file
         :rtype: (str, str)
@@ -353,7 +429,7 @@ class ZooniversePipeline(Pipeline):
                     "subject_set_id": pd.NA,
                     "zooniverse_id": pd.NA,
                     "keyword": keyword,
-                    "dataset": self.project.experiment
+                    "dataset": self.project.experiment,
                 }
                 for c in self.chunks
             ]
@@ -378,7 +454,9 @@ class ZooniversePipeline(Pipeline):
             },
             open(parameters_path, "w+"),
         )
-        logger_annotations.info("exported extract-chunks parameters to %s", parameters_path)
+        logger_annotations.info(
+            "exported extract-chunks parameters to %s", parameters_path
+        )
 
         return chunks_path, parameters_path
 
@@ -393,7 +471,7 @@ class ZooniversePipeline(Pipeline):
         ignore_errors: bool = False,
         record_orphan: bool = False,
         test_endpoint: bool = False,
-        **kwargs
+        **kwargs,
     ) -> Optional[pd.DataFrame]:
         """Uploads ``amount`` audio chunks from the CSV dataframe `chunks` to a zooniverse project.
 
@@ -411,7 +489,7 @@ class ZooniversePipeline(Pipeline):
         :type amount: int, optional
         :param ignore_errors: carry on with the upload even if a clip fails, the csv will be updated accordingly, single clip errors are ignored but errors that will repeat (e.g. maximum number of subjects uploaded) will still exit
         :type ignore_errors: bool, optional
-        :param record_orphan: when true, chunks that are correctly uploaded but not linked to a subject set (orphan) have their line updated with the subject id, project id and Uploaded flag at True, but subject_set empty. link_orphan_subjects can be used to reattempt it. If false, the chunk is considered not uploaded.   
+        :param record_orphan: when true, chunks that are correctly uploaded but not linked to a subject set (orphan) have their line updated with the subject id, project id and Uploaded flag at True, but subject_set empty. link_orphan_subjects can be used to reattempt it. If false, the chunk is considered not uploaded.
         :type record_orphan: bool, optional
         :param test_endpoint: run this command for tests, operations with zooniverse arefaked and considered succesfull
         :type test_endpoint: bool, optional
@@ -424,7 +502,9 @@ class ZooniversePipeline(Pipeline):
 
         metadata_location = os.path.join(self.chunks_file)
         try:
-            self.chunks = pd.read_csv(metadata_location, index_col="index", dtype=CHUNKS_DTYPES)
+            self.chunks = pd.read_csv(
+                metadata_location, index_col="index", dtype=CHUNKS_DTYPES
+            )
         except:
             raise Exception(
                 "cannot read chunk metadata from {}.".format(metadata_location)
@@ -436,21 +516,30 @@ class ZooniversePipeline(Pipeline):
             self.chunks,
             {"recording_filename", "onset", "offset", "uploaded", "mp3"},
         )
-        
+
         if test_endpoint:
-            from .fake_panoptes import Panoptes, Project, Subject, SubjectSet, PanoptesAPIException, reset_tests, TEST_MAX_SUBJECT
+            from .fake_panoptes import (
+                Panoptes,
+                Project,
+                Subject,
+                SubjectSet,
+                PanoptesAPIException,
+                reset_tests,
+                TEST_MAX_SUBJECT,
+            )
+
             reset_tests()
-            if test_endpoint == 2: Subject.max_subjects = TEST_MAX_SUBJECT
+            if test_endpoint == 2:
+                Subject.max_subjects = TEST_MAX_SUBJECT
         else:
             from panoptes_client import Panoptes, Project, Subject, SubjectSet
             from panoptes_client.panoptes import PanoptesAPIException
-
 
         Panoptes.connect(username=self.zooniverse_login, password=self.zooniverse_pwd)
         zooniverse_project = Project(project_id)
 
         self.subjects_metadata = []
-    
+
         subject_set = None
 
         for ss in zooniverse_project.links.subject_sets:
@@ -469,17 +558,25 @@ class ZooniversePipeline(Pipeline):
         if len(chunks_to_upload) == 0:
             logger_annotations.warning("nothing left to upload.")
             return
-        
+
         self.orphan_chunks = []
-    
-        #handling sigterm and sigint to write to a csv file before exiting to keep track of what was done
-        #this is hard to test on a controlled environment, for now, manual testing is required
+
+        # handling sigterm and sigint to write to a csv file before exiting to keep track of what was done
+        # this is hard to test on a controlled environment, for now, manual testing is required
         original_sigint_handler = signal.getsignal(signal.SIGINT)
         original_sigterm_handler = signal.getsignal(signal.SIGTERM)
-        signal.signal(signal.SIGINT, partial(self.exit_upload, rec_orphan=record_orphan, sub_set=set_name))
-        signal.signal(signal.SIGTERM, partial(self.exit_upload, rec_orphan=record_orphan, sub_set=set_name))
-        
-        max_subjects_error = re.compile('User has uploaded \d+ subjects of \d+ maximum')
+        signal.signal(
+            signal.SIGINT,
+            partial(self.exit_upload, rec_orphan=record_orphan, sub_set=set_name),
+        )
+        signal.signal(
+            signal.SIGTERM,
+            partial(self.exit_upload, rec_orphan=record_orphan, sub_set=set_name),
+        )
+
+        max_subjects_error = re.compile(
+            r"User has uploaded \d+ subjects of \d+ maximum"
+        )
 
         for chunk_index in chunks_to_upload:
             chunk = chunks_to_upload[chunk_index]
@@ -488,26 +585,30 @@ class ZooniversePipeline(Pipeline):
                 "uploading chunk %s (%s, %s)",
                 chunk["recording_filename"],
                 chunk["onset"],
-                chunk["offset"], 
-                )
+                chunk["offset"],
+            )
 
             try:
-                #we take the mp3 file as the is the format supported by zooniverse
+                # we take the mp3 file as the is the format supported by zooniverse
                 subject = Subject()
                 subject.links.project = zooniverse_project
                 subject.add_location(
-                    os.path.join(os.path.dirname(self.chunks_file), "chunks", chunk["mp3"])
+                    os.path.join(
+                        os.path.dirname(self.chunks_file), "chunks", chunk["mp3"]
+                    )
                 )
                 subject.metadata["date_extracted"] = chunk["date_extracted"]
-                subject.metadata["dataset"] = chunk["dataset"] if 'dataset' in chunk.keys() else ""
+                subject.metadata["dataset"] = (
+                    chunk["dataset"] if "dataset" in chunk.keys() else ""
+                )
                 subject.metadata["filename"] = chunk["mp3"]
 
                 subject.save()
             except Exception as e:
                 logger_annotations.error(
-                "failed to save chunk %s. an exception has occured:\n%s",
-                chunk_index,
-                str(e),
+                    "failed to save chunk %s. an exception has occured:\n%s",
+                    chunk_index,
+                    str(e),
                 )
                 logger_annotations.error("%s", traceback.format_exc())
 
@@ -516,26 +617,26 @@ class ZooniversePipeline(Pipeline):
                 else:
                     logger_annotations.error("subject upload halting here.")
                     break
-                
-            try: 
-                retry_func(subject_set.add, PanoptesAPIException, 3, subjects=subject)              
+
+            try:
+                retry_func(subject_set.add, PanoptesAPIException, 3, subjects=subject)
             except PanoptesAPIException as e:
                 logger_annotations.error(
-                "failed to add subject %s to subject_set %s. An exception has occured:\n%s",
-                chunk_index,
-                subject_set.display_name,
-                str(e),
+                    "failed to add subject %s to subject_set %s. An exception has occured:\n%s",
+                    chunk_index,
+                    subject_set.display_name,
+                    str(e),
                 )
                 logger_annotations.error("%s", traceback.format_exc())
-                
+
                 chunk["index"] = chunk_index
                 chunk["zooniverse_id"] = subject.id
                 chunk["project_id"] = project_id
                 chunk["subject_set"] = ""
-                chunk['subject_set_id'] = pd.NA
+                chunk["subject_set_id"] = pd.NA
                 chunk["uploaded"] = True
                 self.orphan_chunks.append(chunk)
-                
+
                 if ignore_errors:
                     continue
                 else:
@@ -556,46 +657,55 @@ class ZooniversePipeline(Pipeline):
         if len(self.subjects_metadata):
             self.chunks.update(pd.DataFrame(self.subjects_metadata).set_index("index"))
 
-        if record_orphan and len(self.orphan_chunks): 
+        if record_orphan and len(self.orphan_chunks):
             self.chunks.update(pd.DataFrame(self.orphan_chunks).set_index("index"))
 
             logger_annotations.warning(
                 "%d chunks were uploaded but not linked to the subject set '%s'. To attempt to relink them, try link_orphan_subjects",
                 len(self.orphan_chunks),
                 subject_set.display_name,
-                )
+            )
 
         # known issue in pandas < 2.0, dtypes are changed with update, save the dtypes and restore them
         self.chunks = self.chunks.astype(CHUNKS_DTYPES)
         self.chunks.to_csv(self.chunks_file)
-        
+
         signal.signal(signal.SIGINT, original_sigint_handler)
         signal.signal(signal.SIGTERM, original_sigterm_handler)
 
         return self.chunks
-        
+
     def exit_upload(self, *args, rec_orphan, sub_set):
+        """Save the chunks already uploaded and exit when the upload is interrupted.
+
+        :param args: signal number and frame
+        :param rec_orphan: whether orphan chunks are recorded
+        :type rec_orphan: bool
+        :param sub_set: subject set of the upload
+        :type sub_set: str
+        """
         if len(self.subjects_metadata) + len(self.orphan_chunks) != 0:
 
             if len(self.subjects_metadata):
-                self.chunks.update(pd.DataFrame(self.subjects_metadata).set_index("index"))
-            
-            if rec_orphan and len(self.orphan_chunks): 
+                self.chunks.update(
+                    pd.DataFrame(self.subjects_metadata).set_index("index")
+                )
+
+            if rec_orphan and len(self.orphan_chunks):
                 self.chunks.update(pd.DataFrame(self.orphan_chunks).set_index("index"))
 
                 logger_annotations.warning(
-                "%d chunks were uploaded but not linked to the subject set '%s'. To attempt to relink them, try link_orphan_subjects",
-                len(self.orphan_chunks),
-                sub_set,
+                    "%d chunks were uploaded but not linked to the subject set '%s'. To attempt to relink them, try link_orphan_subjects",
+                    len(self.orphan_chunks),
+                    sub_set,
                 )
 
             # known issue in pandas < 2.0, dtypes are changed with update, save the dtypes and restore them
             self.chunks.astype(CHUNKS_DTYPES)
             self.chunks.to_csv(self.chunks_file)
-        logger_annotations.warning('Signal interruption %s, exited gracefully', args[0])
+        logger_annotations.warning("Signal interruption %s, exited gracefully", args[0])
         sys.exit(0)
-        
-        
+
     def link_orphan_subjects(
         self,
         chunks: str,
@@ -603,9 +713,9 @@ class ZooniversePipeline(Pipeline):
         set_name: str,
         zooniverse_login="",
         zooniverse_pwd="",
-        ignore_errors: bool = False,       
+        ignore_errors: bool = False,
         test_endpoint: bool = False,
-        **kwargs
+        **kwargs,
     ) -> Optional[pd.DataFrame]:
         """Attempts to link subjects that have been uploaded but not linked to a subject set in zooniverse
         from the CSV dataframe `chunks` to a zooniverse project (Attempts are made on chunks that have a zooniverse_id,
@@ -621,8 +731,6 @@ class ZooniversePipeline(Pipeline):
         :type zooniverse_login: str, optional
         :param zooniverse_pwd: zooniverse password. If not specified, the program attempts to get it from the environment variable ``ZOONIVERSE_PWD`` instead, defaults to ''
         :type zooniverse_pwd: str, optional
-        :param amount: amount of chunks to upload, defaults to 0
-        :type amount: int, optional
         :param ignore_errors: carry on with the upload even if a clip fails, the csv will be updated accordingly
         :type ignore_errors: bool, optional
         :param test_endpoint: run this command for tests, operations with zooniverse arefaked and considered succesfull
@@ -630,13 +738,15 @@ class ZooniversePipeline(Pipeline):
         :return: dataframe of chunks that were linked
         :rtype: pd.DataFrame | None
         """
-        
+
         self.chunks_file = chunks
         self.get_credentials(zooniverse_login, zooniverse_pwd)
 
         metadata_location = os.path.join(self.chunks_file)
         try:
-            self.chunks = pd.read_csv(metadata_location, index_col="index", dtype=CHUNKS_DTYPES)
+            self.chunks = pd.read_csv(
+                metadata_location, index_col="index", dtype=CHUNKS_DTYPES
+            )
         except:
             raise Exception(
                 "cannot read chunk metadata from {}.".format(metadata_location)
@@ -646,12 +756,29 @@ class ZooniversePipeline(Pipeline):
         assert_columns_presence(
             "chunks",
             self.chunks,
-            {"recording_filename", "onset", "offset", "uploaded", "mp3", "zooniverse_id", "project_id", "subject_set"},
+            {
+                "recording_filename",
+                "onset",
+                "offset",
+                "uploaded",
+                "mp3",
+                "zooniverse_id",
+                "project_id",
+                "subject_set",
+            },
         )
-        
+
         if test_endpoint:
-            from .fake_panoptes import Panoptes, Project, Subject, SubjectSet, PanoptesAPIException, reset_tests
-            reset_tests() 
+            from .fake_panoptes import (
+                Panoptes,
+                Project,
+                Subject,
+                SubjectSet,
+                PanoptesAPIException,
+                reset_tests,
+            )
+
+            reset_tests()
         else:
             from panoptes_client import Panoptes, Project, Subject, SubjectSet
             from panoptes_client.panoptes import PanoptesAPIException
@@ -674,10 +801,12 @@ class ZooniversePipeline(Pipeline):
             subject_set.save()
 
         # select chunks that are uploaded, have an id and project but no set
-        chunks_to_link = self.chunks[(self.chunks["uploaded"] == True) &
-                                      (~self.chunks['zooniverse_id'].isnull()) &
-                                      (~self.chunks['project_id'].isnull()) &
-                                      (self.chunks['subject_set'].isnull())]
+        chunks_to_link = self.chunks[
+            (self.chunks["uploaded"] == True)
+            & (~self.chunks["zooniverse_id"].isnull())
+            & (~self.chunks["project_id"].isnull())
+            & (self.chunks["subject_set"].isnull())
+        ]
         chunks_to_link = chunks_to_link.to_dict(orient="index")
 
         if len(chunks_to_link) == 0:
@@ -692,18 +821,18 @@ class ZooniversePipeline(Pipeline):
                 chunk["recording_filename"],
                 chunk["onset"],
                 chunk["offset"],
-                )
+            )
 
             try:
-                subject = Subject.find(chunk['zooniverse_id'])
-                
+                subject = Subject.find(chunk["zooniverse_id"])
+
             except Exception as e:
                 logger_annotations.error(
-                "Could not find subject %s. an exception has occured:\n%s \n%s",
-                chunk['zooniverse_id'],
-                str(e),
-                chunk["offset"],
-                traceback.format_exc(),
+                    "Could not find subject %s. an exception has occured:\n%s \n%s",
+                    chunk["zooniverse_id"],
+                    str(e),
+                    chunk["offset"],
+                    traceback.format_exc(),
                 )
 
                 if ignore_errors:
@@ -711,16 +840,16 @@ class ZooniversePipeline(Pipeline):
                 else:
                     logger_annotations.error("subject linking halting here.")
                     break
-                
-            try: 
-                retry_func(subject_set.add, PanoptesAPIException, 3, subjects=subject)                
+
+            try:
+                retry_func(subject_set.add, PanoptesAPIException, 3, subjects=subject)
             except PanoptesAPIException as e:
                 logger_annotations.error(
-                "failed to add subject %d to subject_set %s. an exception has occured:\n%s \n%s",
-                chunk_index,
-                subject_set.display_name,
-                str(e),
-                traceback.format_exc(),
+                    "failed to add subject %d to subject_set %s. an exception has occured:\n%s \n%s",
+                    chunk_index,
+                    subject_set.display_name,
+                    str(e),
+                    traceback.format_exc(),
                 )
                 if ignore_errors and str(e):
                     continue
@@ -735,22 +864,20 @@ class ZooniversePipeline(Pipeline):
 
         if len(subjects_metadata):
             tmp = pd.DataFrame(subjects_metadata)
-            logger_annotations.info('%s \n%s', tmp.columns, tmp)
+            logger_annotations.info("%s \n%s", tmp.columns, tmp)
             self.chunks.update(pd.DataFrame(subjects_metadata).set_index("index"))
 
             # known issue in pandas < 2.0, dtypes are changed with update, save the dtypes and restore them
             self.chunks = self.chunks.astype(CHUNKS_DTYPES)
             self.chunks.to_csv(self.chunks_file)
-        logger_annotations.info('linked %d/%d subjects', len(subjects_metadata), len(chunks_to_link))
+        logger_annotations.info(
+            "linked %d/%d subjects", len(subjects_metadata), len(chunks_to_link)
+        )
         return self.chunks
-        
-    def reset_orphan_subjects(
-        self,
-        chunks: str,
-        **kwargs
-    ) -> pd.DataFrame:
+
+    def reset_orphan_subjects(self, chunks: str, **kwargs) -> pd.DataFrame:
         """Look for orphan subjects and considers them to be not uploaded, This is to be done either if the oprhan
-        subjects were deleted from zooniverse or if they are not usable anymore. The next upload will try to push 
+        subjects were deleted from zooniverse or if they are not usable anymore. The next upload will try to push
         them to zooniverse as new subjects.
 
         :param chunks: path to the chunk CSV dataframe
@@ -758,12 +885,14 @@ class ZooniversePipeline(Pipeline):
         :return: dataframe of orphaned chunks
         :rtype: pd.DataFrame
         """
-        
+
         self.chunks_file = chunks
 
         metadata_location = os.path.join(self.chunks_file)
         try:
-            self.chunks = pd.read_csv(metadata_location, index_col="index", dtype=CHUNKS_DTYPES)
+            self.chunks = pd.read_csv(
+                metadata_location, index_col="index", dtype=CHUNKS_DTYPES
+            )
         except:
             raise Exception(
                 "cannot read chunk metadata from {}.".format(metadata_location)
@@ -773,24 +902,39 @@ class ZooniversePipeline(Pipeline):
         assert_columns_presence(
             "chunks",
             self.chunks,
-            {"recording_filename", "onset", "offset", "uploaded", "mp3", "zooniverse_id", "project_id", "subject_set"},
+            {
+                "recording_filename",
+                "onset",
+                "offset",
+                "uploaded",
+                "mp3",
+                "zooniverse_id",
+                "project_id",
+                "subject_set",
+            },
         )
 
         # select chunks that are uploaded, have an id and project but no set
-        selection = ((self.chunks["uploaded"] == True) &
-                      (~self.chunks['zooniverse_id'].isnull()) &
-                      (~self.chunks['project_id'].isnull()) &
-                      (self.chunks['subject_set'].isnull()))
+        selection = (
+            (self.chunks["uploaded"] == True)
+            & (~self.chunks["zooniverse_id"].isnull())
+            & (~self.chunks["project_id"].isnull())
+            & (self.chunks["subject_set"].isnull())
+        )
 
-        self.chunks.loc[selection , ['uploaded','zooniverse_id','project_id']] = (False, pd.NA, pd.NA)
+        self.chunks.loc[selection, ["uploaded", "zooniverse_id", "project_id"]] = (
+            False,
+            pd.NA,
+            pd.NA,
+        )
 
-        nb_reset = selection[selection == True]
-        if nb_reset.shape[0]:
+        nb_reset = selection[selection == True].shape[0]
+        if nb_reset:
             self.chunks.to_csv(self.chunks_file)
-            
-            logger_annotations.info('reset %d orphan subjects', nb_reset)
+
+            logger_annotations.info("reset %d orphan subjects", nb_reset)
         else:
-            logger_annotations.info('no orphan subject to reset')
+            logger_annotations.info("no orphan subject to reset")
 
         return self.chunks
 
@@ -802,11 +946,10 @@ class ZooniversePipeline(Pipeline):
         zooniverse_pwd: str = "",
         chunks: List[str] = [],
         test_endpoint: bool = False,
-        **kwargs
+        **kwargs,
     ) -> pd.DataFrame:
-
         """Retrieve classifications from Zooniverse as a CSV dataframe.
-        They will be matched with the original chunks metadata if the path one 
+        They will be matched with the original chunks metadata if the path one
         or more chunk metadata files is provided.
 
         :param destination: output CSV dataframe destination
@@ -819,6 +962,8 @@ class ZooniversePipeline(Pipeline):
         :type zooniverse_pwd: str, optional
         :param chunks: the list of chunk metadata files to match the classifications to. If provided, only the classifications that have a match will be returned.
         :type chunks: List[str], optional
+        :param test_endpoint: run this command for tests, operations with zooniverse are faked, defaults to False
+        :type test_endpoint: bool, optional
         :return: classifications from zooniverse
         :rtype: pd.DataFrame
         """
@@ -829,7 +974,7 @@ class ZooniversePipeline(Pipeline):
             from .fake_panoptes import Panoptes, Project, Classification
         else:
             from panoptes_client import Panoptes, Project, Classification
-            
+
         Panoptes.connect(username=self.zooniverse_login, password=self.zooniverse_pwd)
         project = Project(project_id)
 
@@ -839,6 +984,7 @@ class ZooniversePipeline(Pipeline):
             for task_id in workflow.tasks:
                 n = 0
                 for answer in workflow.tasks[task_id]["answers"]:
+                    print(answer)
                     answers_translation_table.append(
                         {
                             "workflow_id": str(workflow_id),
@@ -893,6 +1039,12 @@ class ZooniversePipeline(Pipeline):
         return classifications
 
     def run(self, action, **kwargs):
+        """Run an action of the Zooniverse pipeline.
+
+        :param action: action to run
+        :type action: str
+        :param kwargs: arguments passed to the action
+        """
         if action == "extract-chunks":
             return self.extract_chunks(**kwargs)
         elif action == "upload-chunks":
@@ -906,6 +1058,11 @@ class ZooniversePipeline(Pipeline):
 
     @staticmethod
     def setup_parser(parser):
+        """Add the arguments of the Zooniverse pipeline to a parser.
+
+        :param parser: parser of the command
+        :type parser: argparse.ArgumentParser
+        """
         subparsers = parser.add_subparsers(help="action", dest="action")
 
         """extract chunks parser"""
@@ -947,8 +1104,7 @@ class ZooniversePipeline(Pipeline):
         parser_extraction.add_argument(
             "--threads", help="how many threads to run on", default=0, type=int
         )
-        
-        
+
         """upload subjects parser"""
         parser_upload = subparsers.add_parser(
             "upload-chunks", help="upload chunks and updates chunk state"
@@ -989,8 +1145,7 @@ class ZooniversePipeline(Pipeline):
             help="list correctly create subjects as uploaded even if linking to a subject set failed",
             action="store_true",
         )
-        
-        
+
         """linking orphan subjects parser"""
         parser_link_subjects = subparsers.add_parser(
             "link-orphan-subjects", help="upload chunks and updates chunk state"
@@ -1019,8 +1174,7 @@ class ZooniversePipeline(Pipeline):
             help="keep uploading even when a subject fails to upload for some reason",
             action="store_true",
         )
-        
-        
+
         """reset orphan subjects parser"""
         parser_reset_orphan = subparsers.add_parser(
             "reset-orphan-subjects", help="upload chunks and updates chunk state"
@@ -1028,8 +1182,7 @@ class ZooniversePipeline(Pipeline):
         parser_reset_orphan.add_argument(
             "--chunks", help="path to the chunk CSV dataframe", required=True
         )
-        
-        
+
         """retrieve classifications parser"""
         parser_retrieve = subparsers.add_parser(
             "retrieve-classifications",
@@ -1054,4 +1207,3 @@ class ZooniversePipeline(Pipeline):
         parser_retrieve.add_argument(
             "--chunks", help="list of chunks", nargs="+", required=True
         )
-

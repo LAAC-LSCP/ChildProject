@@ -1,26 +1,45 @@
 from abc import ABC, abstractmethod
 import pandas as pd
 
+
 class Pipeline(ABC):
+    """Base class of the pipelines."""
+
     def __init__(self):
+        """Create the pipeline."""
         pass
 
     def check_setup(self):
+        """Check that the pipeline can run."""
         pass
 
     def setup(self):
+        """Prepare the pipeline before running it."""
         pass
 
     @abstractmethod
     def run(self, **kwargs):
+        """Run the pipeline."""
         pass
 
     @staticmethod
     def setup_pipeline(parser):
+        """Add the arguments of the pipeline to a parser.
+
+        :param parser: parser of the command
+        :type parser: argparse.ArgumentParser
+        """
         pass
 
     @staticmethod
     def recordings_from_list(recordings) -> pd.DataFrame:
+        """Get a list of unique recordings from a dataframe, a series, a list or a path to a csv file.
+
+        :param recordings: recordings, or path to a csv file with a recording_filename column
+        :type recordings: Union[pd.DataFrame, pd.Series, list, str]
+        :return: unique recording filenames, or None if recordings is None
+        :rtype: list
+        """
         from os.path import exists
 
         if recordings is None:

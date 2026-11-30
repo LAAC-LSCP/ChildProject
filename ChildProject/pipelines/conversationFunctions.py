@@ -23,7 +23,7 @@ New metrics can be added by defining new functions for the Conversations class t
 
 !! Metrics functions should still behave and return the correct result when receiving an empty dataframe
 """
-RESERVED = {'name', 'callable'}  # arguments reserved usage. use other keyword labels.
+RESERVED = {"name", "callable"}  # arguments reserved usage. use other keyword labels.
 
 
 def conversationFunction(args: set = set()) -> callable:
@@ -37,18 +37,35 @@ def conversationFunction(args: set = set()) -> callable:
     """
 
     def decorator(function) -> callable:
+        """Wrap a conversation function so that its required arguments are checked.
+
+        :param function: conversation function to wrap
+        :type function: callable
+        :return: wrapped function
+        :rtype: callable
+        """
         for a in args:
             if a in RESERVED:
                 raise ValueError(
-                    'Error when defining {} with required argument {}, you cannot use reserved keywords {},\
-                     change your required argument name'.format(
-                        function.__name__, a, RESERVED))
+                    "Error when defining {} with required argument {}, you cannot use reserved keywords {},\
+                     change your required argument name".format(
+                        function.__name__, a, RESERVED
+                    )
+                )
 
         @functools.wraps(function)
         def new_func(segments: pd.DataFrame, **kwargs):
+            """Check the required arguments and call the conversation function.
+
+            :param segments: segments of the conversation
+            :type segments: pd.DataFrame
+            :return: result of the conversation function
+            """
             for arg in args:
                 if arg not in kwargs:
-                    raise ValueError(f"{function.__name__} metric needs an argument <{arg}>")
+                    raise ValueError(
+                        f"{function.__name__} metric needs an argument <{arg}>"
+                    )
 
             res = function(segments, **kwargs)
 
@@ -65,7 +82,7 @@ def who_initiated(segments: pd.DataFrame) -> str:
 
     Required keyword arguments:
     """
-    return segments.iloc[0]['speaker_type']
+    return segments.iloc[0]["speaker_type"]
 
 
 @conversationFunction()
@@ -74,7 +91,10 @@ def who_finished(segments: pd.DataFrame) -> str:
 
     Required keyword arguments:
     """
-    return segments[segments['segment_offset'] == segments['segment_offset'].max()].iloc[0]['speaker_type']
+    return segments[
+        segments["segment_offset"] == segments["segment_offset"].max()
+    ].iloc[0]["speaker_type"]
+
 
 @conversationFunction()
 def participants(segments: pd.DataFrame) -> str:
@@ -82,7 +102,8 @@ def participants(segments: pd.DataFrame) -> str:
 
     Required keyword arguments:
     """
-    return '/'.join(segments['speaker_type'].unique())
+    return "/".join(segments["speaker_type"].unique())
+
 
 @conversationFunction()
 def voc_total_dur(segments: pd.DataFrame) -> int:
@@ -91,48 +112,54 @@ def voc_total_dur(segments: pd.DataFrame) -> int:
 
     Required keyword arguments:
     """
-    return segments['voc_duration'].sum()
+    return segments["voc_duration"].sum()
 
 
-@conversationFunction({'speaker'})
+@conversationFunction({"speaker"})
 def is_speaker(segments: pd.DataFrame, **kwargs) -> bool:
     """is a specific speaker type present in the conversation
 
     Required keyword arguments:
         - speaker : speaker_type label
     """
-    return kwargs["speaker"] in segments['speaker_type'].tolist()
+    return kwargs["speaker"] in segments["speaker_type"].tolist()
 
 
-@conversationFunction({'speaker'})
+@conversationFunction({"speaker"})
 def voc_speaker_count(segments: pd.DataFrame, **kwargs) -> int:
     """number of vocalizations produced by a given speaker
 
     Required keyword arguments:
         - speaker : speaker_type label
     """
-    return segments[segments['speaker_type'] == kwargs["speaker"]]['speaker_type'].count()
+    return segments[segments["speaker_type"] == kwargs["speaker"]][
+        "speaker_type"
+    ].count()
 
 
-@conversationFunction({'speaker'})
+@conversationFunction({"speaker"})
 def voc_speaker_dur(segments: pd.DataFrame, **kwargs) -> int:
     """summed duration of speech for a given speaker in the conversation
 
     Required keyword arguments:
         - speaker : speaker_type label
     """
-    return segments[segments['speaker_type'] == kwargs["speaker"]]['voc_duration'].sum(min_count=1)
+    return segments[segments["speaker_type"] == kwargs["speaker"]]["voc_duration"].sum(
+        min_count=1
+    )
 
 
-@conversationFunction({'speaker'})
+@conversationFunction({"speaker"})
 def voc_dur_contribution(segments: pd.DataFrame, **kwargs) -> float:
     """contribution of a given speaker in the conversation compared to others, in terms of total speech duration
 
     Required keyword arguments:
         - speaker : speaker_type label
     """
-    speaker_total = segments[segments['speaker_type'] == kwargs["speaker"]]['voc_duration'].sum(min_count=1)
-    total = segments['voc_duration'].sum()
+    speaker_total = segments[segments["speaker_type"] == kwargs["speaker"]][
+        "voc_duration"
+    ].sum(min_count=1)
+    total = segments["voc_duration"].sum()
     return speaker_total / total
 
 
@@ -143,38 +170,35 @@ def assign_conv_type(segments: pd.DataFrame) -> str:
 
     Required keyword arguments:
     """
-    #pd.Categorical(['overheard', 'dyadic_FEM', 'dyadic_MAL', 'peer', 'parent', 'triadic_FEM', 'triadic_MAL', 'multiparty'])
+    # pd.Categorical(['overheard', 'dyadic_FEM', 'dyadic_MAL', 'peer', 'parent', 'triadic_FEM', 'triadic_MAL', 'multiparty'])
     speaker_present = {}
-    for speaker in ['CHI', 'FEM', 'MAL', 'OCH']:
-        speaker_present[speaker] = [speaker in segments['speaker_type'].tolist()]
+    for speaker in ["CHI", "FEM", "MAL", "OCH"]:
+        speaker_present[speaker] = [speaker in segments["speaker_type"].tolist()]
     speaker_df = pd.DataFrame.from_dict(speaker_present).iloc[0, :]
 
-    if not speaker_df['CHI']:
-        return 'overheard'
+    if not speaker_df["CHI"]:
+        return "overheard"
 
-    elif speaker_df['CHI']:
-        if not speaker_df['OCH'] and speaker_df[['FEM', 'MAL']].sum() == 1:
-            if speaker_df['FEM']:
-                return 'dyadic_FEM'
+    elif speaker_df["CHI"]:
+        if not speaker_df["OCH"] and speaker_df[["FEM", "MAL"]].sum() == 1:
+            if speaker_df["FEM"]:
+                return "dyadic_FEM"
 
-            if speaker_df['MAL']:
-                return 'dyadic_MAL'
+            if speaker_df["MAL"]:
+                return "dyadic_MAL"
 
-        if speaker_df['OCH'] and speaker_df[['FEM', 'MAL']].sum() == 0:
-            return 'peer'
+        if speaker_df["OCH"] and speaker_df[["FEM", "MAL"]].sum() == 0:
+            return "peer"
 
-        if not speaker_df['OCH'] and speaker_df[['FEM', 'MAL']].sum() == 2:
-            return 'parent'
+        if not speaker_df["OCH"] and speaker_df[["FEM", "MAL"]].sum() == 2:
+            return "parent"
 
-        if speaker_df['OCH'] and speaker_df[['FEM', 'MAL']].sum() == 1:
-            if speaker_df['FEM']:
-                return 'triadic_FEM'
-            if speaker_df['MAL']:
-                return 'triadic_MAL'
+        if speaker_df["OCH"] and speaker_df[["FEM", "MAL"]].sum() == 1:
+            if speaker_df["FEM"]:
+                return "triadic_FEM"
+            if speaker_df["MAL"]:
+                return "triadic_MAL"
 
-        if speaker_df[['OCH', 'FEM', 'MAL']].sum() == 3:
-            return 'multiparty'
+        if speaker_df[["OCH", "FEM", "MAL"]].sum() == 3:
+            return "multiparty"
     return np.nan
-
-
-
