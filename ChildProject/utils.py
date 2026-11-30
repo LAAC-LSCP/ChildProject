@@ -307,18 +307,16 @@ def read_wav(filename, start_s, length_s):
     :return: signal, sampling rate and number of channels
     :rtype: Tuple[np.ndarray, int, int]
     """
-    import magic
+    import soundfile
     import librosa
 
-    mime = magic.Magic(mime=True)
-    media_type = mime.from_file(filename)
-    assert media_type in [
-        "audio/vnd.wav",
-        "audio/vnd.wave",
-        "audio/wave",
-        "audio/x-pn-wav",
-        "audio/x-wav",
-    ], f"Given file {filename} is not of mime type wav"
+    try:
+        info = soundfile.info(filename)
+    except (soundfile.LibsndfileError, RuntimeError) as e:  # LibsndfileError / RuntimeError on non-audio
+        raise ValueError(f"{filename} is not a readable audio file") from e
+
+    assert info.format in ("WAV", "WAVEX", "RF64"), f"{filename} is not a wav file"
+    
     # we use librosa because it supports more codecs and is less likely to crash on an unsual encoding
     y, sr = librosa.load(
         filename, sr=None, mono=False, offset=start_s, duration=length_s

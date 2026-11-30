@@ -4,6 +4,7 @@ from abc import ABC, abstractmethod
 import numpy as np
 import pandas as pd
 import librosa
+import soundfile
 from typing import List
 
 from ChildProject.projects import STANDARD_PROFILE, STANDARD_SAMPLE_RATE, ChildProject
@@ -206,13 +207,9 @@ class AcousticDerivator(Derivator):
         recording = project.get_recording_path(
             metadata["recording_filename"], profile=self.profile
         )
-        import magic
-
-        mime = magic.Magic(mime=True)
         try:
+            info = soundfile.info(recording)
             file_sr = librosa.get_samplerate(recording)
-            media_type = mime.from_file(recording).split("/")[0]
-            assert media_type == "audio"
         except Exception as e:
             raise ValueError(
                 f"Could not load audio from {recording}. Make sure it exists and is an audio files as "
