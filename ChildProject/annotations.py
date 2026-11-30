@@ -726,7 +726,7 @@ class AnnotationManager:
         else:
             raise ValueError(f"warning argument must be in ['log','return','ignore']")
 
-    def get_sets_metadata(self, format: str = 'dataframe', delimiter=None, escapechar='"', header=True, human=False,
+    def get_sets_metadata(self, format: str = 'dataframe', delimiter=None, escapechar=None, header=True, human=False,
                           sort_by='set', sort_ascending=True) -> Union[str, pd.DataFrame]:
         """return metadata about the sets"""
         sets = self._read_sets_metadata()
