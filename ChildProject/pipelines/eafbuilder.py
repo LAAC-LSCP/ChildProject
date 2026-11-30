@@ -13,8 +13,12 @@ from ..converters import Formats
 
 import pympi
 
-FORMAT_SPEECH = {Formats.VTC.value,Formats.VCM.value} #formats for which nan must be replaced with SPEECH
+FORMAT_SPEECH = {
+    Formats.VTC.value,
+    Formats.VCM.value,
+}  # formats for which nan must be replaced with SPEECH
 CHILDPROJECT_TYPE = "childProject_generated"
+
 
 def create_eaf(
     etf_path: str,
@@ -29,12 +33,39 @@ def create_eaf(
     imported_set: str = None,
     imported_format: str = None,
 ) -> pympi.Elan.Eaf:
+    """Create an eaf file with the sampled regions to annotate, optionally prefilled with speech segments.
+
+    :param etf_path: path to the template etf file
+    :type etf_path: str
+    :param id: name of the output file, without extension
+    :type id: str
+    :param output_dir: output folder
+    :type output_dir: str
+    :param recording_filename: recording linked to the eaf file
+    :type recording_filename: str
+    :param timestamps_list: onsets and offsets of the regions to annotate
+    :type timestamps_list: list
+    :param eaf_type: type of sampling used to choose the regions
+    :type eaf_type: str
+    :param contxt_on: context added before each region
+    :type contxt_on: int
+    :param contxt_off: context added after each region
+    :type contxt_off: int
+    :param speech_segments: segments used to prefill the speaker tiers, defaults to None
+    :type speech_segments: pd.DataFrame, optional
+    :param imported_set: set the speech segments come from, defaults to None
+    :type imported_set: str, optional
+    :param imported_format: format of the imported set, defaults to None
+    :type imported_format: str, optional
+    :return: the created eaf
+    :rtype: pympi.Elan.Eaf
+    """
 
     eaf = pympi.Elan.Eaf(etf_path)
-    
-    #create a default ling_type for generated tiers to be always time-aligneable
+
+    # create a default ling_type for generated tiers to be always time-aligneable
     eaf.add_linguistic_type(CHILDPROJECT_TYPE, timealignable=True)
-    
+
     eaf.add_tier("SAMPLER", ling=CHILDPROJECT_TYPE)
     eaf.add_tier("code_" + eaf_type, ling=CHILDPROJECT_TYPE, parent="SAMPLER")
     eaf.add_tier("context_" + eaf_type, ling=CHILDPROJECT_TYPE, parent="SAMPLER")
@@ -70,12 +101,16 @@ def create_eaf(
                 speaker_id = segment["speaker_id"]
             elif "speaker_type" in segment:
                 speaker_id = segment["speaker_type"]
-                if pd.isnull(speaker_id) and imported_format in FORMAT_SPEECH: speaker_id = "SPEECH" #replace  nan with SPEECH for some formats
+                if pd.isnull(speaker_id) and imported_format in FORMAT_SPEECH:
+                    speaker_id = "SPEECH"  # replace  nan with SPEECH for some formats
 
             if speaker_id is None:
                 continue
-            
-            if imported_set: speaker_id = "{}-{}".format(imported_set.replace("/","_").upper(),speaker_id)
+
+            if imported_set:
+                speaker_id = "{}-{}".format(
+                    imported_set.replace("/", "_").upper(), speaker_id
+                )
 
             if speaker_id not in eaf.tiers:
                 eaf.add_tier(speaker_id, ling=CHILDPROJECT_TYPE)
@@ -109,20 +144,23 @@ def create_eaf(
 
 
 class EafBuilderPipeline(Pipeline):
+    """Pipeline generating eaf files to annotate sampled regions of the recordings."""
+
     def __init__(self):
+        """Create the pipeline."""
         pass
 
     def run(
-            self,
-            destination: str,
-            segments: str,
-            eaf_type: str,
-            template: str,
-            context_onset: int = 0,
-            context_offset: int = 0,
-            path: str = None,
-            import_speech_from: str = None,
-            **kwargs,
+        self,
+        destination: str,
+        segments: str,
+        eaf_type: str,
+        template: str,
+        context_onset: int = 0,
+        context_offset: int = 0,
+        path: str = None,
+        import_speech_from: str = None,
+        **kwargs,
     ):
         """generate .eaf templates based on intervals to code.
 
@@ -140,10 +178,22 @@ class EafBuilderPipeline(Pipeline):
         :type context_onset: int
         :param context_offset: context offset and segment offset difference in milliseconds, 0 for no outro context
         :type context_offset: int
+        :param import_speech_from: set to prefill the speaker tiers from, requires path, defaults to None
+        :type import_speech_from: str, optional
         """
 
         segments = pd.read_csv(segments)
-        self.extract(destination,segments,eaf_type,template,context_onset,context_offset,path,import_speech_from,**kwargs)
+        self.extract(
+            destination,
+            segments,
+            eaf_type,
+            template,
+            context_onset,
+            context_offset,
+            path,
+            import_speech_from,
+            **kwargs,
+        )
 
     def extract(
         self,
@@ -173,6 +223,8 @@ class EafBuilderPipeline(Pipeline):
         :type context_onset: int
         :param context_offset: context offset and segment offset difference in milliseconds, 0 for no outro context
         :type context_offset: int
+        :param import_speech_from: set to prefill the speaker tiers from, requires path, defaults to None
+        :type import_speech_from: str, optional
         """
 
         try:
@@ -236,7 +288,7 @@ class EafBuilderPipeline(Pipeline):
                         "segment_offset": "range_offset",
                     }
                 )
-                matches = am.get_within_ranges(ranges, [import_speech_from], 'warn')
+                matches = am.get_within_ranges(ranges, [import_speech_from], "warn")
 
                 if len(matches) == 0:
                     continue
@@ -248,7 +300,6 @@ class EafBuilderPipeline(Pipeline):
                         imported_format = matches.iloc[0]
                 except KeyError:
                     imported_format = None
-                    
 
             output_dir = os.path.join(destination, full_recording.parent)
 
@@ -272,6 +323,11 @@ class EafBuilderPipeline(Pipeline):
 
     @staticmethod
     def setup_parser(parser):
+        """Add the arguments of the eaf builder pipeline to a parser.
+
+        :param parser: parser of the command
+        :type parser: argparse.ArgumentParser
+        """
         parser.add_argument("--destination", help="eaf destination")
         parser.add_argument(
             "--segments", help="path to the input segments dataframe", required=True
@@ -310,4 +366,3 @@ class EafBuilderPipeline(Pipeline):
             help="set of annotations from which speech segments should be imported in order to pre-fill the annotations.",
             required=False,
         )
-

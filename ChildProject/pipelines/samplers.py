@@ -27,6 +27,7 @@ pipelines = {}
 
 
 class Sampler(ABC):
+    """Base class of the samplers, selecting segments of the recordings."""
 
     def __init__(
         self,
@@ -34,6 +35,15 @@ class Sampler(ABC):
         recordings: Union[str, List[str], pd.DataFrame] = None,
         exclude: Union[str, pd.DataFrame] = None,
     ):
+        """Prepare the sampling.
+
+        :param project: dataset to sample from
+        :type project: ChildProject
+        :param recordings: recordings to sample from, defaults to None (all recordings)
+        :type recordings: Union[str, List[str], pd.DataFrame], optional
+        :param exclude: segments (or path to a csv file of segments) to exclude from the sampling, defaults to None
+        :type exclude: Union[str, pd.DataFrame], optional
+        """
 
         self.project = project
 
@@ -61,24 +71,43 @@ class Sampler(ABC):
             self.excluded = exclude
 
     def __init_subclass__(cls, **kwargs):
+        """Register the subclass as the sampler of its subcommand."""
         super().__init_subclass__(**kwargs)
         pipelines[cls.SUBCOMMAND] = cls
 
     @abstractmethod
     def _sample(self):
+        """Sample the segments, implemented by each sampler."""
         pass
 
     @staticmethod
     @abstractmethod
     def add_parser(parsers):
+        """Add the parser of the sampler.
+
+        :param parsers: subparsers to add the parser to
+        :type parsers: argparse._SubParsersAction
+        """
         pass
 
     def sample(self) -> pd.DataFrame:
+        """Sample the segments and remove the excluded portions.
+
+        :return: sampled segments
+        :rtype: pd.DataFrame
+        """
         self._sample()
         self.remove_excluded()
         return self.segments
 
     def retrieve_segments(self, recording_filename=None) -> pd.DataFrame:
+        """Get the segments of the annotation set of the sampler, restricted to the target speakers.
+
+        :param recording_filename: recording to get the segments of, defaults to None (all recordings)
+        :type recording_filename: str, optional
+        :return: segments, or None if no annotation was found
+        :rtype: pd.DataFrame
+        """
         am = AnnotationManager(self.project)
         annotations = am.annotations
         annotations = annotations[annotations["set"] == self.annotation_set]
@@ -102,6 +131,11 @@ class Sampler(ABC):
         return segments
 
     def remove_excluded(self) -> Optional[pd.DataFrame]:
+        """Remove the excluded portions from the sampled segments.
+
+        :return: remaining segments, or None if nothing is excluded
+        :rtype: Optional[pd.DataFrame]
+        """
         if len(self.excluded) == 0:
             return
 
@@ -146,6 +180,11 @@ class Sampler(ABC):
         return self.segments
 
     def assert_valid(self) -> bool:
+        """Check that the sampled segments have the required columns.
+
+        :return: True if the segments are valid
+        :rtype: bool
+        """
         require_columns = ["recording_filename", "segment_onset", "segment_offset"]
         missing_columns = list(set(require_columns) - set(self.segments.columns))
 
@@ -158,6 +197,16 @@ class Sampler(ABC):
         return True
 
     def export_audio(self, destination, profile=None, **kwargs) -> str:
+        """Export the audio of each sampled segment as a wav file.
+
+        :param destination: output folder
+        :type destination: str
+        :param profile: profile of the recordings to use, defaults to None
+        :type profile: str, optional
+        :param kwargs: arguments passed to pydub export
+        :return: path to the last exported file
+        :rtype: str
+        """
         self.assert_valid()
 
         for recording, segments in self.segments.groupby("recording_filename"):
@@ -181,6 +230,8 @@ class Sampler(ABC):
 
 
 class CustomSampler(Sampler):
+    """Sampler reading the segments from a csv file."""
+
     SUBCOMMAND = "custom"
 
     def __init__(
@@ -190,16 +241,39 @@ class CustomSampler(Sampler):
         recordings: Union[str, List[str], pd.DataFrame] = None,
         exclude: Union[str, pd.DataFrame] = None,
     ):
+        """Prepare the sampling from a csv file.
+
+        :param project: dataset to sample from
+        :type project: ChildProject
+        :param segments_path: path to the csv file of segments
+        :type segments_path: str
+        :param recordings: recordings to sample from, defaults to None (all recordings)
+        :type recordings: Union[str, List[str], pd.DataFrame], optional
+        :param exclude: segments (or path to a csv file of segments) to exclude from the sampling, defaults to None
+        :type exclude: Union[str, pd.DataFrame], optional
+        """
 
         super().__init__(project, recordings, exclude)
         self.segments_path = segments_path
 
     def _sample(self: str):
+        """Read the segments from the csv file.
+
+        :return: segments
+        :rtype: pd.DataFrame
+        """
         self.segments = pd.read_csv(self.segments_path)
         return self.segments
 
     @staticmethod
     def add_parser(subparsers, subcommand):
+        """Add the parser of the custom sampler.
+
+        :param subparsers: subparsers to add the parser to
+        :type subparsers: argparse._SubParsersAction
+        :param subcommand: name of the subcommand
+        :type subcommand: str
+        """
         parser = subparsers.add_parser(subcommand, help="custom sampling")
         parser.add_argument("segments", help="path to selected segments datafame")
 
@@ -215,8 +289,14 @@ class PeriodicSampler(Sampler):
     :type period: int
     :param offset: offset of the first segment, in milliseconds, defaults to 0
     :type offset: int
+    :param profile: profile of the recordings used to compute missing durations, defaults to None
+    :type profile: str, optional
+    :param by: units to sample from, defaults to 'recording_filename'
+    :type by: str, optional
     :param recordings: recordings to sample from; if None, all recordings will be sampled, defaults to None
     :type recordings: Union[str, List[str], pd.DataFrame], optional
+    :param exclude: segments (or path to a csv file of segments) to exclude from the sampling, defaults to None
+    :type exclude: Union[str, pd.DataFrame], optional
     """
 
     SUBCOMMAND = "periodic"
@@ -232,6 +312,7 @@ class PeriodicSampler(Sampler):
         recordings: Union[str, List[str], pd.DataFrame] = None,
         exclude: Union[str, pd.DataFrame] = None,
     ):
+        """Initialize the sampler, the parameters are described in the class documentation."""
 
         super().__init__(project, recordings, exclude)
         self.length = int(length)
@@ -241,10 +322,17 @@ class PeriodicSampler(Sampler):
         self.by = by
 
     def _sample(self) -> pd.DataFrame:
+        """Sample segments at regular intervals of each recording.
+
+        :return: sampled segments
+        :rtype: pd.DataFrame
+        """
         recordings = self.project.get_recordings_from_list(self.recordings)
 
         if not "duration" in recordings.columns:
-            logger_annotations.error("recordings duration was not found in the metadata and an attempt will be made to calculate it.")
+            logger_annotations.error(
+                "recordings duration was not found in the metadata and an attempt will be made to calculate it."
+            )
 
             durations = self.project.compute_recordings_duration(self.profile).dropna()
             recordings = recordings.merge(
@@ -257,30 +345,53 @@ class PeriodicSampler(Sampler):
         recordings["duration"].fillna(0, inplace=True)
 
         recordings = recordings.copy()
-        recordings['start_ts'] = recordings.apply(
-            lambda row: int(pd.Timestamp(str(row['date_iso']) + 'T' + str(row['start_time'] if row['start_time'] != 'NA' else '00:00')).timestamp()) * 1000,
-            axis=1)
-        recordings['end_ts'] = recordings['start_ts'] + recordings['duration']
+        recordings["start_ts"] = recordings.apply(
+            lambda row: int(
+                pd.Timestamp(
+                    str(row["date_iso"])
+                    + "T"
+                    + str(row["start_time"] if row["start_time"] != "NA" else "00:00")
+                ).timestamp()
+            )
+            * 1000,
+            axis=1,
+        )
+        recordings["end_ts"] = recordings["start_ts"] + recordings["duration"]
         segments = []
         # work by groups (by argument), create a singular timeline from those groups and choose periodic segments from there
         # this means that recordings following each other will maintain continuity in sampling period
         # also means concurrent recordings in the same session will have the same samples kept time/date wise regardless of shifts in start
         for i, gdf in recordings.groupby(self.by):
-            all_segments = pd.DataFrame({'segment_onset': np.arange(
-                gdf['start_ts'].min() + self.offset,
-                gdf['end_ts'].max(),
-                self.period + self.length,
-            )})
-            all_segments['segment_offset'] = all_segments['segment_onset'] + self.length
+            all_segments = pd.DataFrame(
+                {
+                    "segment_onset": np.arange(
+                        gdf["start_ts"].min() + self.offset,
+                        gdf["end_ts"].max(),
+                        self.period + self.length,
+                    )
+                }
+            )
+            all_segments["segment_offset"] = all_segments["segment_onset"] + self.length
             rec_segments = []
-            for recording in gdf.to_dict(orient='records'):
-                tmp_segs = all_segments[(all_segments['segment_offset'] > recording['start_ts']) & (all_segments['segment_onset'] < recording['end_ts'])].copy()
+            for recording in gdf.to_dict(orient="records"):
+                tmp_segs = all_segments[
+                    (all_segments["segment_offset"] > recording["start_ts"])
+                    & (all_segments["segment_onset"] < recording["end_ts"])
+                ].copy()
                 # cut down overflowing stamps
-                tmp_segs['segment_onset'] = tmp_segs['segment_onset'].apply(lambda x: max(x, recording['start_ts']))
-                tmp_segs['segment_offset'] = tmp_segs['segment_offset'].apply(lambda x: min(x, recording['end_ts']))
-                tmp_segs['segment_onset'] = tmp_segs['segment_onset'] - recording['start_ts']
-                tmp_segs['segment_offset'] = tmp_segs['segment_offset'] - recording['start_ts']
-                tmp_segs['recording_filename'] = recording['recording_filename']
+                tmp_segs["segment_onset"] = tmp_segs["segment_onset"].apply(
+                    lambda x: max(x, recording["start_ts"])
+                )
+                tmp_segs["segment_offset"] = tmp_segs["segment_offset"].apply(
+                    lambda x: min(x, recording["end_ts"])
+                )
+                tmp_segs["segment_onset"] = (
+                    tmp_segs["segment_onset"] - recording["start_ts"]
+                )
+                tmp_segs["segment_offset"] = (
+                    tmp_segs["segment_offset"] - recording["start_ts"]
+                )
+                tmp_segs["recording_filename"] = recording["recording_filename"]
                 rec_segments.append(tmp_segs)
             segments.append(pd.concat(rec_segments))
         self.segments = pd.concat(segments)
@@ -289,6 +400,13 @@ class PeriodicSampler(Sampler):
 
     @staticmethod
     def add_parser(subparsers, subcommand):
+        """Add the parser of the periodic sampler.
+
+        :param subparsers: subparsers to add the parser to
+        :type subparsers: argparse._SubParsersAction
+        :param subcommand: name of the subcommand
+        :type subcommand: str
+        """
         parser = subparsers.add_parser(subcommand, help="periodic sampling")
         parser.add_argument(
             "--length",
@@ -339,6 +457,8 @@ class RandomVocalizationSampler(Sampler):
     :type recordings: Union[str, List[str], pd.DataFrame], optional
     :param threads: amount of threads to run on, defaults to 1
     :type threads: int, optional
+    :param exclude: segments (or path to a csv file of segments) to exclude from the sampling, defaults to None
+    :type exclude: Union[str, pd.DataFrame], optional
     """
 
     SUBCOMMAND = "random-vocalizations"
@@ -354,6 +474,7 @@ class RandomVocalizationSampler(Sampler):
         recordings: Union[str, List[str], pd.DataFrame] = None,
         exclude: Union[str, pd.DataFrame] = None,
     ):
+        """Initialize the sampler, the parameters are described in the class documentation."""
 
         super().__init__(project, recordings, exclude)
         self.annotation_set = annotation_set
@@ -363,14 +484,21 @@ class RandomVocalizationSampler(Sampler):
         self.by = by
 
     def _get_segments(self, recording) -> pd.DataFrame:
+        """Get the vocalizations of a recording.
+
+        :param recording: recordings index line
+        :type recording: dict
+        :return: vocalizations of the recording
+        :rtype: pd.DataFrame
+        """
         segments = self.retrieve_segments(recording["recording_filename"])
 
         if segments is None:
             logger_annotations.warning(
-                "no annotations from the set '%s' were found for the recording '%s'", 
-                self.annotation_set, 
-                recording["recording_filename"], 
-                )
+                "no annotations from the set '%s' were found for the recording '%s'",
+                self.annotation_set,
+                recording["recording_filename"],
+            )
             return pd.DataFrame(
                 columns=["segment_onset", "segment_offset", "recording_filename"]
             )
@@ -378,6 +506,13 @@ class RandomVocalizationSampler(Sampler):
         return segments
 
     def _sample_unit(self, group) -> pd.DataFrame:
+        """Sample vocalizations randomly from the recordings of a unit.
+
+        :param group: unit and its recordings
+        :type group: Tuple[str, pd.DataFrame]
+        :return: sampled vocalizations
+        :rtype: pd.DataFrame
+        """
         unit, recordings = group
         recordings[self.by] = unit
         segments = pd.concat(
@@ -387,6 +522,11 @@ class RandomVocalizationSampler(Sampler):
         return segments.sample(frac=1).head(self.sample_size)
 
     def _sample(self) -> pd.DataFrame:
+        """Sample vocalizations randomly from each unit.
+
+        :return: sampled vocalizations
+        :rtype: pd.DataFrame
+        """
         recordings = self.project.get_recordings_from_list(self.recordings)
 
         if self.threads == 1:
@@ -403,6 +543,13 @@ class RandomVocalizationSampler(Sampler):
 
     @staticmethod
     def add_parser(subparsers, subcommand):
+        """Add the parser of the random vocalization sampler.
+
+        :param subparsers: subparsers to add the parser to
+        :type subparsers: argparse._SubParsersAction
+        :param subcommand: name of the subcommand
+        :type subcommand: str
+        """
         parser = subparsers.add_parser(subcommand, help="random sampling")
         parser.add_argument("--annotation-set", help="annotation set", default="vtc")
         parser.add_argument(
@@ -455,6 +602,10 @@ class EnergyDetectionSampler(Sampler):
     :type recordings: Union[str, List[str], pd.DataFrame], optional
     :param threads: amount of threads to run on, defaults to 1
     :type threads: int, optional
+    :param profile: profile of the recordings to use, defaults to ""
+    :type profile: str, optional
+    :param exclude: segments (or path to a csv file of segments) to exclude from the sampling, defaults to None
+    :type exclude: Union[str, pd.DataFrame], optional
     """
 
     SUBCOMMAND = "energy-detection"
@@ -475,6 +626,7 @@ class EnergyDetectionSampler(Sampler):
         recordings: Union[str, List[str], pd.DataFrame] = None,
         exclude: Union[str, pd.DataFrame] = None,
     ):
+        """Initialize the sampler, the parameters are described in the class documentation."""
 
         super().__init__(project, recordings, exclude)
         self.windows_length = int(windows_length)
@@ -489,35 +641,51 @@ class EnergyDetectionSampler(Sampler):
         self.by = by
 
     def compute_energy_loudness(self, chunk, sampling_frequency: int) -> int:
+        """Compute the energy of a chunk, restricted to the frequency bounds if set.
+
+        :param chunk: audio samples
+        :type chunk: np.ndarray
+        :param sampling_frequency: sampling rate
+        :type sampling_frequency: int
+        :return: energy of the chunk
+        :rtype: int
+        """
         if self.low_freq > 0 or self.high_freq < 100000:
             chunk_fft = np.fft.fft(chunk)
             freq = np.abs(np.fft.fftfreq(len(chunk_fft), 1 / sampling_frequency))
             chunk_fft = chunk_fft[(freq > self.low_freq) & (freq < self.high_freq)]
             return np.sum(np.abs(chunk_fft) ** 2) / len(chunk)
         else:
-            return np.sum(chunk ** 2)
+            return np.sum(chunk**2)
 
     def get_recording_windows(self, recording) -> pd.DataFrame:
+        """Compute the energy of each window of a recording.
+
+        :param recording: recordings index line
+        :type recording: dict
+        :return: windows with their energy
+        :rtype: pd.DataFrame
+        """
         recording_path = self.project.get_recording_path(
             recording["recording_filename"], self.profile
         )
 
         if recording_path is None:
             logger_annotations.error(
-                "failed to retrieve the path to '%s' (profile: %s)", 
-                recording["recording_filename"], 
-                self.profile, 
-                )
+                "failed to retrieve the path to '%s' (profile: %s)",
+                recording["recording_filename"],
+                self.profile,
+            )
             return pd.DataFrame()
 
         try:
             audio = AudioSegment.from_file(recording_path)
         except:
             logger_annotations.error(
-                "failed to read '%s', is it a valid audio file ? %s", 
-                recording_path, 
-                traceback.format_exc(), 
-                )
+                "failed to read '%s', is it a valid audio file ? %s",
+                recording_path,
+                traceback.format_exc(),
+            )
             return pd.DataFrame()
 
         duration = int(audio.duration_seconds * 1000)
@@ -530,10 +698,10 @@ class EnergyDetectionSampler(Sampler):
         ).astype(int)
         windows = []
         logger_annotations.info(
-                "computing the energy of %d windows for recording %s...", 
-                len(windows_starts), 
-                recording["recording_filename"], 
-                )
+            "computing the energy of %d windows for recording %s...",
+            len(windows_starts),
+            recording["recording_filename"],
+        )
         for start in windows_starts:
             energy = 0
             chunk = audio[start : start + self.windows_length].get_array_of_samples()
@@ -565,6 +733,11 @@ class EnergyDetectionSampler(Sampler):
         return pd.DataFrame(windows)
 
     def _sample(self) -> pd.DataFrame:
+        """Sample the windows above the energy threshold from each unit.
+
+        :return: sampled windows
+        :rtype: pd.DataFrame
+        """
         recordings = self.project.get_recordings_from_list(self.recordings)
 
         if self.threads == 1:
@@ -602,6 +775,13 @@ class EnergyDetectionSampler(Sampler):
 
     @staticmethod
     def add_parser(subparsers, subcommand):
+        """Add the parser of the energy detection sampler.
+
+        :param subparsers: subparsers to add the parser to
+        :type subparsers: argparse._SubParsersAction
+        :param subcommand: name of the subcommand
+        :type subcommand: str
+        """
         parser = subparsers.add_parser(
             subcommand, help="energy based activity detection"
         )
@@ -685,12 +865,16 @@ class HighVolubilitySampler(Sampler):
     :type windows_length: int
     :param windows_count: amount of top regions to extract per recording
     :type windows_count: int
+    :param speakers: speakers considered to compute the volubility, defaults to ["FEM", "MAL", "CHI"]
+    :type speakers: List[str], optional
     :param by: units to sample from, defaults to 'recording_filename'
     :type by: str, optional
     :param recordings: recordings to sample from; if None, all recordings will be sampled, defaults to None
     :type recordings: Union[str, List[str], pd.DataFrame], optional
     :param threads: amount of threads to run the sampler on
     :type threads: int
+    :param exclude: segments (or path to a csv file of segments) to exclude from the sampling, defaults to None
+    :type exclude: Union[str, pd.DataFrame], optional
     """
 
     SUBCOMMAND = "high-volubility"
@@ -708,6 +892,7 @@ class HighVolubilitySampler(Sampler):
         recordings: Union[str, List[str], pd.DataFrame] = None,
         exclude: Union[str, pd.DataFrame] = None,
     ):
+        """Initialize the sampler, the parameters are described in the class documentation."""
 
         super().__init__(project, recordings, exclude)
         self.annotation_set = annotation_set
@@ -719,16 +904,28 @@ class HighVolubilitySampler(Sampler):
         self.by = by
 
     def _segment_scores(self, recording) -> pd.DataFrame:
+        """Compute the volubility of each window of a recording.
+
+        :param recording: recordings index line
+        :type recording: dict
+        :return: windows with their volubility
+        :rtype: pd.DataFrame
+        """
         segments = self.retrieve_segments(recording["recording_filename"])
 
         if segments is None:
             logger_annotations.warning(
-                "no annotations from the set '%s' were found for the recording '%s'", 
-                self.annotation_set, 
-                recording["recording_filename"], 
-                )
+                "no annotations from the set '%s' were found for the recording '%s'",
+                self.annotation_set,
+                recording["recording_filename"],
+            )
             return pd.DataFrame(
-                columns=["segment_onset", "segment_offset", "recording_filename", self.metric]
+                columns=[
+                    "segment_onset",
+                    "segment_offset",
+                    "recording_filename",
+                    self.metric,
+                ]
             )
 
         # NOTE: The timestamps were simply rounded to 5 minutes in the original
@@ -791,7 +988,7 @@ class HighVolubilitySampler(Sampler):
                     .merge(windows)
                 )
             else:
-                if 'speaker_type' in segments:
+                if "speaker_type" in segments:
                     segments = (
                         segments[segments.speaker_type.isin(self.speakers)]
                         .groupby("chunk", as_index=False)[["segment_onset"]]
@@ -817,6 +1014,13 @@ class HighVolubilitySampler(Sampler):
         return segments
 
     def _sample_unit(self, group) -> pd.DataFrame:
+        """Keep the windows with the highest volubility from the recordings of a unit.
+
+        :param group: unit and its recordings
+        :type group: Tuple[str, pd.DataFrame]
+        :return: sampled windows
+        :rtype: pd.DataFrame
+        """
         unit, recordings = group
         recordings[self.by] = unit
         segments = pd.concat(
@@ -830,6 +1034,11 @@ class HighVolubilitySampler(Sampler):
         )
 
     def _sample(self) -> pd.DataFrame:
+        """Sample the windows with the highest volubility from each unit.
+
+        :return: sampled windows
+        :rtype: pd.DataFrame
+        """
         recordings = self.project.get_recordings_from_list(self.recordings)
 
         if self.threads == 1:
@@ -845,6 +1054,13 @@ class HighVolubilitySampler(Sampler):
 
     @staticmethod
     def add_parser(subparsers, subcommand):
+        """Add the parser of the high volubility sampler.
+
+        :param subparsers: subparsers to add the parser to
+        :type subparsers: argparse._SubParsersAction
+        :param subcommand: name of the subcommand
+        :type subcommand: str
+        """
         parser = subparsers.add_parser(
             subcommand, help="high-volubility targeted sampling"
         )
@@ -922,6 +1138,7 @@ class ConversationSampler(Sampler):
         recordings: Union[str, List[str], pd.DataFrame] = None,
         exclude: Union[str, pd.DataFrame] = None,
     ):
+        """Initialize the sampler, the parameters are described in the class documentation."""
 
         super().__init__(project, recordings, exclude)
         self.annotation_set = annotation_set
@@ -932,14 +1149,21 @@ class ConversationSampler(Sampler):
         self.by = by
 
     def _retrieve_conversations(self, recording) -> pd.DataFrame:
+        """Group the vocalizations of a recording into conversations and count their turns.
+
+        :param recording: recordings index line
+        :type recording: dict
+        :return: conversations of the recording
+        :rtype: pd.DataFrame
+        """
         segments = self.retrieve_segments(recording["recording_filename"])
 
         if segments is None or "speaker_type" not in segments.columns:
             logger_annotations.warning(
-                "no annotations from the set '%s' were found for the recording '%s' or speaker_type column is missing", 
-                self.annotation_set, 
-                recording["recording_filename"], 
-                )
+                "no annotations from the set '%s' were found for the recording '%s' or speaker_type column is missing",
+                self.annotation_set,
+                recording["recording_filename"],
+            )
             return pd.DataFrame(
                 columns=[
                     "segment_onset",
@@ -962,11 +1186,11 @@ class ConversationSampler(Sampler):
         segments["is_CT"] = (
             (segments["speaker_type"] == "CHI")
             & (segments["prev_speaker_type"].isin(key_child_environment))
-            & (~segments['breaks_chain'])
+            & (~segments["breaks_chain"])
         ) | (
             (segments["speaker_type"].isin(key_child_environment))
             & (segments["prev_speaker_type"] == "CHI")
-            & (~segments['breaks_chain'])
+            & (~segments["breaks_chain"])
         )
 
         conversations = segments.groupby(segments["breaks_chain"].cumsum()).agg(
@@ -979,6 +1203,13 @@ class ConversationSampler(Sampler):
         return conversations
 
     def _sample_unit(self, group) -> pd.DataFrame:
+        """Keep the conversations with the most turns from the recordings of a unit.
+
+        :param group: unit and its recordings
+        :type group: Tuple[str, pd.DataFrame]
+        :return: sampled conversations
+        :rtype: pd.DataFrame
+        """
         unit, recordings = group
         recordings[self.by] = unit
         conversations = pd.concat(
@@ -995,6 +1226,11 @@ class ConversationSampler(Sampler):
         )
 
     def _sample(self) -> pd.DataFrame:
+        """Sample the conversations with the most turns from each unit.
+
+        :return: sampled conversations
+        :rtype: pd.DataFrame
+        """
         recordings = self.project.get_recordings_from_list(self.recordings)
 
         if self.threads == 1:
@@ -1010,6 +1246,13 @@ class ConversationSampler(Sampler):
 
     @staticmethod
     def add_parser(subparsers, subcommand):
+        """Add the parser of the conversation sampler.
+
+        :param subparsers: subparsers to add the parser to
+        :type subparsers: argparse._SubParsersAction
+        :param subcommand: name of the subcommand
+        :type subcommand: str
+        """
         parser = subparsers.add_parser(subcommand, help="convesation sampler")
         parser.add_argument("--annotation-set", help="annotation set", required=True)
         parser.add_argument(
@@ -1043,10 +1286,26 @@ class ConversationSampler(Sampler):
 
 
 class SamplerPipeline(Pipeline):
+    """Pipeline sampling segments and saving them with their parameters."""
+
     def __init__(self):
+        """Create the pipeline."""
         self.segments = []
 
     def run(self, path, destination, sampler, func=None, **kwargs) -> str:
+        """Sample segments of a dataset and save them along with the parameters used.
+
+        :param path: path to the dataset
+        :type path: str
+        :param destination: output folder
+        :type destination: str
+        :param sampler: name of the sampler to use
+        :type sampler: str
+        :param func: unused, defaults to None
+        :param kwargs: arguments passed to the sampler
+        :return: path to the sampled segments
+        :rtype: str
+        """
         parameters = locals()
         parameters = [
             {key: parameters[key]}
@@ -1074,13 +1333,15 @@ class SamplerPipeline(Pipeline):
         parameters_path = os.path.join(destination, "parameters_{}.yml".format(date))
 
         self.segments[
-            list(set(self.segments.columns)
-            & {"recording_filename", "segment_onset", "segment_offset"})
+            list(
+                set(self.segments.columns)
+                & {"recording_filename", "segment_onset", "segment_offset"}
+            )
         ].to_csv(segments_path, index=False)
         logger_annotations.info(
-                "exported sampled segments to %s", 
-                segments_path, 
-                )
+            "exported sampled segments to %s",
+            segments_path,
+        )
         dump(
             {
                 "parameters": parameters,
@@ -1090,14 +1351,19 @@ class SamplerPipeline(Pipeline):
             open(parameters_path, "w+"),
         )
         logger_annotations.info(
-                "exported sampler parameters to %s", 
-                parameters_path, 
-                )
+            "exported sampler parameters to %s",
+            parameters_path,
+        )
 
         return segments_path
 
     @staticmethod
     def setup_parser(parser):
+        """Add the arguments of the sampler pipeline to a parser.
+
+        :param parser: parser of the command
+        :type parser: argparse.ArgumentParser
+        """
         parser.add_argument("path", help="path to the dataset")
         parser.add_argument("destination", help="segments destination")
 
@@ -1116,4 +1382,3 @@ class SamplerPipeline(Pipeline):
             help="path to a CSV dataframe containing the list of segments to exclude. The columns should be: recording_filename, segment_onset and segment_offset.",
             default=None,
         )
-

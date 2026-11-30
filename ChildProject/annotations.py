@@ -7,7 +7,18 @@ from functools import reduce, partial
 from shutil import move, rmtree
 import sys
 import traceback
-from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple, Union, Annotated
+from typing import (
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Optional,
+    Set,
+    Tuple,
+    Union,
+    Annotated,
+)
+
 if sys.version_info[0] == 3 and sys.version_info[1] >= 11:
     from typing import Self
 else:
@@ -24,21 +35,31 @@ from .pipelines.derivations import DERIVATIONS, Derivator, RuntimeDerivator
 from .projects import ChildProject, METADATA_FOLDER, EXTRA
 from .converters import *
 from .tables import IndexTable, IndexColumn, assert_dataframe, assert_columns_presence
-from .utils import (Segment, intersect_ranges, TimeInterval, series_to_datetime, find_lines_involved_in_overlap,
-                    df_to_printable, printable_unit_duration)
+from .utils import (
+    Segment,
+    intersect_ranges,
+    TimeInterval,
+    series_to_datetime,
+    find_lines_involved_in_overlap,
+    df_to_printable,
+    printable_unit_duration,
+)
 
 ANNOTATIONS = Path("annotations")
-ANNOTATIONS_CSV = Path('annotations.csv')
-CONVERTED = Path('converted')
-RAW = Path('raw')
-METANNOTS = Path('metannots.yml')
+ANNOTATIONS_CSV = Path("annotations.csv")
+CONVERTED = Path("converted")
+RAW = Path("raw")
+METANNOTS = Path("metannots.yml")
 
 # Create a logger for the module (file)
 logger_annotations = logging.getLogger(__name__)
 # messages are propagated to the higher level logger (ChildProject), used in cmdline.py
 logger_annotations.propagate = True
 
+
 class AnnotationManager:
+    """Manage the annotations of a dataset: index, sets metadata, import, conversion and derivation of annotations."""
+
     INDEX_COLUMNS = [
         IndexColumn(
             name="set",
@@ -85,7 +106,19 @@ class AnnotationManager:
             description="input annotation format",
             choices=[*converters.keys(), "NA", "custom"],
             required=False,
-            vfield=(Poptional[Annotated[str, StringConstraints(pattern=r'{}'.format('|'.join([*converters.keys(), "NA", "custom"])))]], None),
+            vfield=(
+                Poptional[
+                    Annotated[
+                        str,
+                        StringConstraints(
+                            pattern=r"{}".format(
+                                "|".join([*converters.keys(), "NA", "custom"])
+                            )
+                        ),
+                    ]
+                ],
+                None,
+            ),
         ),
         IndexColumn(
             name="filter",
@@ -117,7 +150,7 @@ class AnnotationManager:
             required=True,
             generated=True,
             dtype=str,
-            vfield=Annotated[str, StringConstraints(pattern=r'[0-9]+\.[0-9]+\.[0-9]+')],
+            vfield=Annotated[str, StringConstraints(pattern=r"[0-9]+\.[0-9]+\.[0-9]+")],
         ),
         IndexColumn(
             name="error",
@@ -166,53 +199,86 @@ class AnnotationManager:
             description="class of speaker (FEM = female adult, MAL = male adult, CHI = key child, OCH = other child)",
             choices=["FEM", "MAL", "CHI", "OCH", "NA"],
             dtype="str",
-            vfield=(Poptional[Annotated[str, StringConstraints(pattern=r'{}'.format('|'.join(["FEM", "MAL", "CHI", "OCH", "NA"])))]], None),
+            vfield=(
+                Poptional[
+                    Annotated[
+                        str,
+                        StringConstraints(
+                            pattern=r"{}".format(
+                                "|".join(["FEM", "MAL", "CHI", "OCH", "NA"])
+                            )
+                        ),
+                    ]
+                ],
+                None,
+            ),
         ),
         IndexColumn(
             name="ling_type",
             description="1 if the vocalization contains at least a vowel (ie canonical or non-canonical), 0 if crying or laughing",
             choices=["1", "0", "NA"],
             dtype="string",
-            vfield=(Poptional[Annotated[str, StringConstraints(pattern=r"1|0|NA")]], None),
+            vfield=(
+                Poptional[Annotated[str, StringConstraints(pattern=r"1|0|NA")]],
+                None,
+            ),
         ),
         IndexColumn(
             name="vcm_type",
             description="vocal maturity defined as: C (canonical), N (non-canonical), Y (crying) L (laughing), J (junk), U (uncertain)",
             choices=["C", "N", "Y", "L", "J", "U", "NA"],
-            vfield=(Poptional[Annotated[str, StringConstraints(pattern=r"C|N|Y|L|J|U|NA")]], None),
+            vfield=(
+                Poptional[Annotated[str, StringConstraints(pattern=r"C|N|Y|L|J|U|NA")]],
+                None,
+            ),
         ),
         IndexColumn(
             name="lex_type",
             description="W if meaningful, 0 otherwise",
             choices=["W", "0", "NA"],
             dtype="string",
-            vfield=(Poptional[Annotated[str, StringConstraints(pattern=r"W|0|NA")]], None),
+            vfield=(
+                Poptional[Annotated[str, StringConstraints(pattern=r"W|0|NA")]],
+                None,
+            ),
         ),
         IndexColumn(
             name="mwu_type",
             description="M if multiword, 1 if single word -- only filled if lex_type==W",
             choices=["M", "1", "NA"],
             dtype="string",
-            vfield=(Poptional[Annotated[str, StringConstraints(pattern=r"1|M|NA")]], None),
+            vfield=(
+                Poptional[Annotated[str, StringConstraints(pattern=r"1|M|NA")]],
+                None,
+            ),
         ),
         IndexColumn(
             name="msc_type",
             description="morphosyntactical complexity of the utterances defined as: 0 (0 meaningful word), 1 (1 meaningful word), 2 (2 meaningful words), S (simple utterance), C (complex utterance), U (uncertain)",
             choices=["0", "1", "2", "S", "C", "U"],
             dtype="string",
-            vfield=(Poptional[Annotated[str, StringConstraints(pattern=r"1|0|2|S|C|U|NA")]], None),
+            vfield=(
+                Poptional[Annotated[str, StringConstraints(pattern=r"1|0|2|S|C|U|NA")]],
+                None,
+            ),
         ),
         IndexColumn(
             name="gra_type",
             description="grammaticality of the utterances defined as: G (grammatical), J (ungrammatical), U (uncertain)",
             choices=["G", "J", "U"],
-            vfield=(Poptional[Annotated[str, StringConstraints(pattern=r"G|J|U|NA")]], None),
+            vfield=(
+                Poptional[Annotated[str, StringConstraints(pattern=r"G|J|U|NA")]],
+                None,
+            ),
         ),
         IndexColumn(
             name="addressee",
             description="T if target-child-directed, C if other-child-directed, A if adult-directed, O if addressed to other, P if addressed to a pet, U if uncertain or other. Multiple values should be sorted and separated by commas",
             choices=["T", "C", "A", "O", "P", "U", "NA"],
-            vfield=(Poptional[Annotated[str, StringConstraints(pattern=r"T|C|A|O|P|U|NA")]], None),
+            vfield=(
+                Poptional[Annotated[str, StringConstraints(pattern=r"T|C|A|O|P|U|NA")]],
+                None,
+            ),
         ),
         IndexColumn(
             name="transcription",
@@ -261,27 +327,41 @@ class AnnotationManager:
                 "XIC",
                 "XIOCAC",
             ],
-            vfield=(Poptional[Annotated[str, StringConstraints(pattern=r"{}".format('|'.join([
-                "pause",
-                "CM",
-                "CIC",
-                "CIOCX",
-                "CIOCAX",
-                "AMF",
-                "AICF",
-                "AIOCF",
-                "AIOCCXF",
-                "AMM",
-                "AICM",
-                "AIOCM",
-                "AIOCCXM",
-                "XM",
-                "XIOCC",
-                "XIOCA",
-                "XIC",
-                "XIOCAC",
-                "NA",
-            ])))]], None),
+            vfield=(
+                Poptional[
+                    Annotated[
+                        str,
+                        StringConstraints(
+                            pattern=r"{}".format(
+                                "|".join(
+                                    [
+                                        "pause",
+                                        "CM",
+                                        "CIC",
+                                        "CIOCX",
+                                        "CIOCAX",
+                                        "AMF",
+                                        "AICF",
+                                        "AIOCF",
+                                        "AIOCCXF",
+                                        "AMM",
+                                        "AICM",
+                                        "AIOCM",
+                                        "AIOCCXM",
+                                        "XM",
+                                        "XIOCC",
+                                        "XIOCA",
+                                        "XIC",
+                                        "XIOCAC",
+                                        "NA",
+                                    ]
+                                )
+                            )
+                        ),
+                    ]
+                ],
+                None,
+            ),
         ),
         IndexColumn(
             name="lena_block_number",
@@ -293,25 +373,46 @@ class AnnotationManager:
             name="lena_conv_status",
             description="LENA conversation status",
             choices=["BC", "RC", "EC"],
-            vfield=(Poptional[Annotated[str, StringConstraints(pattern=r"BC|EC|RC|NA")]], None),
+            vfield=(
+                Poptional[Annotated[str, StringConstraints(pattern=r"BC|EC|RC|NA")]],
+                None,
+            ),
         ),
         IndexColumn(
             name="lena_response_count",
             description="LENA turn count within block",
             regex=r"(\d+(\.\d+)?)",
-            vfield=(Poptional[Union[float, Annotated[str, StringConstraints(pattern='NA')]]], None),
+            vfield=(
+                Poptional[
+                    Union[float, Annotated[str, StringConstraints(pattern="NA")]]
+                ],
+                None,
+            ),
         ),
         IndexColumn(
             name="lena_conv_floor_type",
             description="(FI): Floor Initiation, (FH): Floor Holding",
             choices=["FI", "FH"],
-            vfield=(Poptional[Annotated[str, StringConstraints(pattern=r"FI|FH|NA")]], None),
+            vfield=(
+                Poptional[Annotated[str, StringConstraints(pattern=r"FI|FH|NA")]],
+                None,
+            ),
         ),
         IndexColumn(
             name="lena_conv_turn_type",
             description="LENA turn type",
             choices=["TIFI", "TIMI", "TIFR", "TIMR", "TIFE", "TIME", "NT"],
-            vfield=(Poptional[Annotated[str, StringConstraints(pattern=r"TIFI|TIMI|TIFR|TIMR|TIFE|TIME|NT|NA")]], None),
+            vfield=(
+                Poptional[
+                    Annotated[
+                        str,
+                        StringConstraints(
+                            pattern=r"TIFI|TIMI|TIFR|TIMR|TIFE|TIME|NT|NA"
+                        ),
+                    ]
+                ],
+                None,
+            ),
         ),
         IndexColumn(
             name="lena_speaker",
@@ -333,24 +434,38 @@ class AnnotationManager:
                 "MAN",
                 "FAF",
             ],
-            vfield=(Poptional[Annotated[str, StringConstraints(pattern=r"{}".format('|'.join([
-                "TVF",
-                "FAN",
-                "OLN",
-                "SIL",
-                "NOF",
-                "CXF",
-                "OLF",
-                "CHF",
-                "MAF",
-                "TVN",
-                "NON",
-                "CXN",
-                "CHN",
-                "MAN",
-                "FAF",
-                "NA",
-            ])))]], None),
+            vfield=(
+                Poptional[
+                    Annotated[
+                        str,
+                        StringConstraints(
+                            pattern=r"{}".format(
+                                "|".join(
+                                    [
+                                        "TVF",
+                                        "FAN",
+                                        "OLN",
+                                        "SIL",
+                                        "NOF",
+                                        "CXF",
+                                        "OLF",
+                                        "CHF",
+                                        "MAF",
+                                        "TVN",
+                                        "NON",
+                                        "CXN",
+                                        "CHN",
+                                        "MAN",
+                                        "FAF",
+                                        "NA",
+                                    ]
+                                )
+                            )
+                        ),
+                    ]
+                ],
+                None,
+            ),
         ),
         IndexColumn(
             name="utterances_count",
@@ -391,23 +506,26 @@ class AnnotationManager:
         IndexColumn(
             name="utterances",
             description="LENA utterances details (json)",
-            #vfield=(Poptional[Json], None),
+            # vfield=(Poptional[Json], None),
         ),
         IndexColumn(
             name="cries",
             description="cries (json)",
-            #vfield=(Poptional[Json], None),
+            # vfield=(Poptional[Json], None),
         ),
         IndexColumn(
             name="vfxs",
             description="Vfx (json)",
-            #vfield=(Poptional[Json], None),
+            # vfield=(Poptional[Json], None),
         ),
-
     ]
 
-    AnnotationIndexModel = create_model('AnnotationIndexModel', **{c.name: c.vfield for c in INDEX_COLUMNS if c.vfield})
-    AnnotationModel = create_model('AnnotationModel', **{c.name: c.vfield for c in SEGMENTS_COLUMNS if c.vfield})
+    AnnotationIndexModel = create_model(
+        "AnnotationIndexModel", **{c.name: c.vfield for c in INDEX_COLUMNS if c.vfield}
+    )
+    AnnotationModel = create_model(
+        "AnnotationModel", **{c.name: c.vfield for c in SEGMENTS_COLUMNS if c.vfield}
+    )
 
     AnnotationIndexValidator = Pandantic(schema=AnnotationIndexModel)
     AnnotationValidator = Pandantic(schema=AnnotationModel)
@@ -422,136 +540,155 @@ class AnnotationManager:
             name="segmentation",
             description="source of the segmentation. repeat the set name if uses its own, \
             name(s) (comma separated) of other set(s) if using other set(s) segmentation(s)",
-            dtype="string"
+            dtype="string",
         ),
         IndexColumn(
             name="segmentation_type",
             description="permissivity of the segmentation. permissive if allows for \
             annotation segments overlapping each other, restrictive if only one speaker allowed at a time",
             dtype="string",
-            choices=['permissive', 'restrictive']
+            choices=["permissive", "restrictive"],
         ),
         IndexColumn(
             name="method",
             description="Method used for the annotations, automated, human or a mix of both",
-            choices=['automated', 'manual', 'mixed', 'derivation', 'citizen-scientists'],
-            dtype='string'
+            choices=[
+                "automated",
+                "manual",
+                "mixed",
+                "derivation",
+                "citizen-scientists",
+            ],
+            dtype="string",
         ),
         IndexColumn(
             name="sampling_method",
             description="Method used for sampling annotated parts (none is all recording)",
-            choices=['none', 'manual', 'periodic', 'random', 'high-volubility', 'high-energy']
+            choices=[
+                "none",
+                "manual",
+                "periodic",
+                "random",
+                "high-volubility",
+                "high-energy",
+            ],
         ),
         IndexColumn(
             name="sampling_target",
             description="targeted speaker type in the sampling",
-            choices=['chi', 'fem', 'mal', 'och']
+            choices=["chi", "fem", "mal", "och"],
         ),
         IndexColumn(
             name="sampling_count",
             description="total count of sampled segments for this set. Other metrics like "
-                        "amount per child or recording can be derived from this number and the annotations dataframe.",
-            dtype='Int64',
+            "amount per child or recording can be derived from this number and the annotations dataframe.",
+            dtype="Int64",
         ),
         IndexColumn(
             name="sampling_unit_duration",
             description="Target duration of each sampled segment in milliseconds. this does not mean that all segments"
-                        " are exactly this long",
-            dtype='Int64',
+            " are exactly this long",
+            dtype="Int64",
         ),
         IndexColumn(
             name="recording_selection",
             description="How were the recording used for sampling selected, or excluded. be exhaustive.",
-            dtype='string',
+            dtype="string",
         ),
         IndexColumn(
             name="participant_selection",
             description="How were the participants used for sampling selected, or excluded. be exhaustive.",
-            dtype='string',
+            dtype="string",
         ),
         IndexColumn(
             name="annotator_name",
             description="unique name for human annotators",
-            dtype='string'
+            dtype="string",
         ),
         IndexColumn(
             name="annotator_experience",
             description="Estimation of annotator's experience from 1 to 5. 1 being 'new to annotation' and 5 'Expert'.",
             dtype="Int64",
-            choices=['1', '2', '3', '4', '5']
+            choices=["1", "2", "3", "4", "5"],
         ),
         IndexColumn(
             name="annotation_algorithm_name",
             description="name of the algorithm",
             dtype="string",
-            choices=['VTC', 'ALICE', 'VCM', 'ITS']
+            choices=["VTC", "ALICE", "VCM", "ITS"],
         ),
         IndexColumn(
             name="annotation_algorithm_publication",
             description="scientific publication citation for the algorithm used",
-            dtype="string"
+            dtype="string",
         ),
         IndexColumn(
             name="annotation_algorithm_version",
             description="¨version of the algorithm",
-            dtype="string"
+            dtype="string",
         ),
         IndexColumn(
             name="annotation_algorithm_repo",
             description="link to repository where the algorithm is stored. \
             Ideally along with a commit hash for more reproducibility.",
-            dtype="string"
+            dtype="string",
         ),
         IndexColumn(
             name="date_annotation",
             description="date when the annotation was produced, best practice is to give the day the \
             annotation was finished. This is meant to be a broad time label and does not need to be very precise",
-            datetime={"%Y-%m-%d"}
+            datetime={"%Y-%m-%d"},
         ),
         IndexColumn(
             name="has_speaker_type",
             description="Does the set contain the type of speakers. Yes(Y) / No(N or empty)",
-            choices=['Y', 'N', ''],
-            annotation_columns=[['speaker_type']],
+            choices=["Y", "N", ""],
+            annotation_columns=[["speaker_type"]],
         ),
         IndexColumn(
             name="has_transcription",
             description="Does the set contain transcriptions. Yes(Y) / No(N or empty)",
-            choices=['Y', 'N', ''],
-            annotation_columns=[['transcription']],
+            choices=["Y", "N", ""],
+            annotation_columns=[["transcription"]],
         ),
         IndexColumn(
             name="has_interactions",
             description="Does the set contain information about interactions between speakers. Yes(Y) / No(N or empty)",
-            choices=['Y', 'N', ''],
-            annotation_columns=[['is_CT','conv_count'],['lena_conv_turn_type']],
+            choices=["Y", "N", ""],
+            annotation_columns=[["is_CT", "conv_count"], ["lena_conv_turn_type"]],
         ),
         IndexColumn(
             name="has_acoustics",
             description="Does the set contain information about acoustic features of speakers. Yes(Y) / No(N or empty)",
-            choices=['Y', 'N', ''],
-            annotation_columns=[['mean_pitch_semitone'],['median_pitch_semitone'],['p5_pitch_semitone'],['p95_pitch_semitone'],['pitch_range_semitone']],
+            choices=["Y", "N", ""],
+            annotation_columns=[
+                ["mean_pitch_semitone"],
+                ["median_pitch_semitone"],
+                ["p5_pitch_semitone"],
+                ["p95_pitch_semitone"],
+                ["pitch_range_semitone"],
+            ],
         ),
         IndexColumn(
             name="has_addressee",
             description="Does the set contain the information of who the vocalization is \
             addressed to. Yes(Y) / No(N or empty)",
-            choices=['Y', 'N', ''],
-            annotation_columns=[['addressee']],
+            choices=["Y", "N", ""],
+            annotation_columns=[["addressee"]],
         ),
         IndexColumn(
             name="has_vcm_type",
             description="Does the set contain information about vocal maturity of vocalizations \
             . Yes(Y) / No(N or empty)",
-            choices=['Y', 'N', ''],
-            annotation_columns=[['vcm_type']],
+            choices=["Y", "N", ""],
+            annotation_columns=[["vcm_type"]],
         ),
         IndexColumn(
             name="has_words",
             description="Does the set contain information about number of words contained \
             . Yes(Y) / No(N or empty)",
-            choices=['Y', 'N', ''],
-            annotation_columns=[['words']],
+            choices=["Y", "N", ""],
+            annotation_columns=[["words"]],
         ),
         IndexColumn(
             name="notes",
@@ -563,11 +700,17 @@ class AnnotationManager:
     # this describes which column infers
     SETS_CONTENT_COLUMNS = {}
 
-    def __init__(self, project: ChildProject, enforce_dtypes: bool = True,):
+    def __init__(
+        self,
+        project: ChildProject,
+        enforce_dtypes: bool = True,
+    ):
         """AnnotationManager constructor
 
         :param project: :class:`ChildProject` instance of the target dataset.
         :type project: :class:`ChildProject`
+        :param enforce_dtypes: enforce dtypes when reading the annotations index and segments, defaults to True
+        :type enforce_dtypes: bool, optional
         """
         self.project = project
         self.annotations = None
@@ -621,7 +764,7 @@ class AnnotationManager:
             )
 
         # too expensive
-        #check the index for overlaps, produces errors as the same set should not have overlaps in annotations
+        # check the index for overlaps, produces errors as the same set should not have overlaps in annotations
         # ovl_ranges = find_lines_involved_in_overlap(self.annotations, labels=['recording_filename', 'set'])
         # if ovl_ranges[ovl_ranges == True].shape[0] > 0:
         #     ovl_ranges = self.annotations[ovl_ranges][['set','annotation_filename']].values.tolist()
@@ -631,31 +774,42 @@ class AnnotationManager:
         #         ]
         #     )
 
-        #check the index for bad range_onset range_offset
-        ranges_invalid = self.annotations[(self.annotations['range_offset'] <= self.annotations['range_onset']) | (self.annotations['range_onset'] < 0)]
+        # check the index for bad range_onset range_offset
+        ranges_invalid = self.annotations[
+            (self.annotations["range_offset"] <= self.annotations["range_onset"])
+            | (self.annotations["range_onset"] < 0)
+        ]
         if ranges_invalid.shape[0] > 0:
             errors.extend(
-                [f"annotation index does not verify range_offset > range_onset >= 0 for set <{line['set']}>, annotation filename <{line['annotation_filename']}>"
-                  for line in ranges_invalid.to_dict(orient="records")]
+                [
+                    f"annotation index does not verify range_offset > range_onset >= 0 for set <{line['set']}>, annotation filename <{line['annotation_filename']}>"
+                    for line in ranges_invalid.to_dict(orient="records")
+                ]
             )
 
-        #if duration is in recordings.csv, check index for annotation segments overflowing recording duration
-        if self.project.recordings is not None and 'duration' in self.project.recordings.columns:
-            df = self.annotations.merge(self.project.recordings, how='left', on='recording_filename')
-            ranges_invalid = df[(df['range_offset'] > df['duration'])]
+        # if duration is in recordings.csv, check index for annotation segments overflowing recording duration
+        if (
+            self.project.recordings is not None
+            and "duration" in self.project.recordings.columns
+        ):
+            df = self.annotations.merge(
+                self.project.recordings, how="left", on="recording_filename"
+            )
+            ranges_invalid = df[(df["range_offset"] > df["duration"])]
             if ranges_invalid.shape[0] > 0:
                 errors.extend(
-                    [f"annotation index has an offset higher than recorded duration of the audio <{line['set']}>, annotation filename <{line['annotation_filename']}>"
-                      for line in ranges_invalid.to_dict(orient="records")]
+                    [
+                        f"annotation index has an offset higher than recorded duration of the audio <{line['set']}>, annotation filename <{line['annotation_filename']}>"
+                        for line in ranges_invalid.to_dict(orient="records")
+                    ]
                 )
 
         warnings += self._check_for_outdated_merged_sets()
-        warnings += self._read_sets_metadata(warning='return')[1]
+        warnings += self._read_sets_metadata(warning="return")[1]
 
         return errors, warnings
 
-
-    def _read_sets_metadata(self, warning: str = 'ignore') -> pd.DataFrame:
+    def _read_sets_metadata(self, warning: str = "ignore") -> pd.DataFrame:
         """
         Read the metadata of sets detected inside annotations, will not read anything if the attribute
         self.annotations is empty (so do `read()` first)
@@ -665,9 +819,9 @@ class AnnotationManager:
         :return: pd.DataFrame | (pd.DataFrame, list[str])
         """
         warnings = []
-        sets = self.annotations['set'].unique()
+        sets = self.annotations["set"].unique()
         known_fields = [c.name for c in self.SETS_COLUMNS]
-        known_fields.append('set')
+        known_fields.append("set")
 
         missing_files = []
         missing_content = []
@@ -678,9 +832,11 @@ class AnnotationManager:
 
             if expected_path.exists():
                 # encoding utf-8 to support some special characters, ! be careful about enforcing it
-                with open(expected_path, 'r', encoding='utf-8') as meta_stream:
+                with open(expected_path, "r", encoding="utf-8") as meta_stream:
                     sets_metadata[curr_set] = yaml.safe_load(meta_stream)
-                    if not set(sets_metadata[curr_set].keys()).issubset(set(known_fields)):
+                    if not set(sets_metadata[curr_set].keys()).issubset(
+                        set(known_fields)
+                    ):
                         unknown_fields.append(curr_set)
             else:
                 sets_metadata[curr_set] = {}
@@ -692,7 +848,13 @@ class AnnotationManager:
         # pd.DataFrame version of sets
         sets_metadata = pd.DataFrame(sets_metadata).T
         try:
-            sets_metadata = sets_metadata.astype({f.name: (f.dtype if f.dtype is not None else 'string') for f in AnnotationManager.SETS_COLUMNS if f.name in sets_metadata.columns})
+            sets_metadata = sets_metadata.astype(
+                {
+                    f.name: (f.dtype if f.dtype is not None else "string")
+                    for f in AnnotationManager.SETS_COLUMNS
+                    if f.name in sets_metadata.columns
+                }
+            )
         except ValueError as e:
             warnings.append(f"Could not convert metadata to expected types :{e}")
 
@@ -700,67 +862,117 @@ class AnnotationManager:
         # perhaps the startswith has_ check is not very robust, issue is that there is disparity between sets that have metadata files and others
         # for col in [col for col in sets_metadata.columns if col.startswith('has_')]:
         #     sets_metadata[col] = sets_metadata[col].fillna('N')
-        sets_metadata.index.rename('set', inplace=True)
+        sets_metadata.index.rename("set", inplace=True)
         # sets_metadata = sets_metadata.reset_index() # this would not keep the set has index
         self.sets = sets_metadata
 
         if len(missing_files):
-            warnings.append(f"Metadata files for sets {sorted(missing_files)} could not be found, they should be created as "
-            f"{(ANNOTATIONS / '<set>' / METANNOTS).as_posix()}")
+            warnings.append(
+                f"Metadata files for sets {sorted(missing_files)} could not be found, they should be created as "
+                f"{(ANNOTATIONS / '<set>' / METANNOTS).as_posix()}"
+            )
         if len(missing_content):
-            warnings.append(f"Metadata file content for sets {sorted(missing_content)} could not be found, it may be downloaded"
-            f" from a remote with the command `datalad get {ANNOTATIONS / '**/{}'.format(METANNOTS)}`")
+            warnings.append(
+                f"Metadata file content for sets {sorted(missing_content)} could not be found, it may be downloaded"
+                f" from a remote with the command `datalad get {ANNOTATIONS / '**/{}'.format(METANNOTS)}`"
+            )
         if len(unknown_fields):
-            warnings.append(f"Metadata files for sets contain the following unknown fields "
-            f"{[name for name in sorted(self.sets.columns) if name not in known_fields]} which can be found "
-            f"in the metadata for sets {sorted(unknown_fields)}")
+            warnings.append(
+                f"Metadata files for sets contain the following unknown fields "
+                f"{[name for name in sorted(self.sets.columns) if name not in known_fields]} which can be found "
+                f"in the metadata for sets {sorted(unknown_fields)}"
+            )
 
-        if warning == 'log':
+        if warning == "log":
             for w in warnings:
                 logger_annotations.warning(w)
             return sets_metadata
-        elif warning == 'return':
+        elif warning == "return":
             return sets_metadata, warnings
-        elif warning == 'ignore':
+        elif warning == "ignore":
             return sets_metadata
         else:
             raise ValueError(f"warning argument must be in ['log','return','ignore']")
 
-    def get_sets_metadata(self, format: str = 'dataframe', delimiter=None, escapechar=None, header=True, human=False,
-                          sort_by='set', sort_ascending=True) -> Union[str, pd.DataFrame]:
+    def get_sets_metadata(
+        self,
+        format: str = "dataframe",
+        delimiter=None,
+        escapechar=None,
+        header=True,
+        human=False,
+        sort_by="set",
+        sort_ascending=True,
+    ) -> Union[str, pd.DataFrame]:
         """return metadata about the sets"""
         sets = self._read_sets_metadata()
-        annots = self.annotations.copy().set_index('set')
-        durations = (annots['range_offset'] - annots['range_onset']).groupby('set').sum()
-        sets = sets.merge(durations.rename('duration'), how='left', on='set')
+        annots = self.annotations.copy().set_index("set")
+        durations = (
+            (annots["range_offset"] - annots["range_onset"]).groupby("set").sum()
+        )
+        sets = sets.merge(durations.rename("duration"), how="left", on="set")
         sets = sets.sort_values(sort_by, ascending=sort_ascending)
 
-        if format == 'dataframe':
+        if format == "dataframe":
             return sets
-        elif format == 'lslike':
-            return self.get_printable_sets_metadata(sets, delimiter if delimiter is not None else " ", header, human)
-        elif format == 'csv':
-            return sets.to_csv(None, index=True, sep=delimiter if delimiter is not None else ',',
-                             escapechar=escapechar, header=header)
+        elif format == "lslike":
+            return self.get_printable_sets_metadata(
+                sets, delimiter if delimiter is not None else " ", header, human
+            )
+        elif format == "csv":
+            return sets.to_csv(
+                None,
+                index=True,
+                sep=delimiter if delimiter is not None else ",",
+                escapechar=escapechar,
+                header=header,
+            )
         else:
-            raise ValueError(f"format <{format}> is unknown please use one the documented formats")
+            raise ValueError(
+                f"format <{format}> is unknown please use one the documented formats"
+            )
 
     @staticmethod
-    def get_printable_sets_metadata(sets, delimiter, header=True, human_readable: bool = False,) -> str:
-        assert isinstance(sets,pd.DataFrame), "'sets' should be a pandas DataFrame"
+    def get_printable_sets_metadata(
+        sets,
+        delimiter,
+        header=True,
+        human_readable: bool = False,
+    ) -> str:
+        """Build a printable summary of the sets metadata, keeping a subset of the fields.
+
+        :param sets: sets metadata as returned by get_sets_metadata
+        :type sets: pd.DataFrame
+        :param delimiter: character delimiting the fields
+        :type delimiter: str
+        :param header: whether to include the header line, defaults to True
+        :type header: bool, optional
+        :param human_readable: whether to convert durations to a human readable format, defaults to False
+        :type human_readable: bool, optional
+        :return: printable representation of the sets metadata
+        :rtype: str
+        """
+        assert isinstance(sets, pd.DataFrame), "'sets' should be a pandas DataFrame"
         # only keep a subset of fields, create empty columns when do not exist in the dataframe
-        cols = {'duration': 'duration', 'method': 'method', 'annotation_algorithm_name': 'algo',
-                'annotation_algorithm_version': 'version', 'date_annotation': 'date', 'has_transcription': 'transcr'}
-        sets = sets.assign(**{col: '' for col in cols.keys() if col not in sets.columns})
+        cols = {
+            "duration": "duration",
+            "method": "method",
+            "annotation_algorithm_name": "algo",
+            "annotation_algorithm_version": "version",
+            "date_annotation": "date",
+            "has_transcription": "transcr",
+        }
+        sets = sets.assign(
+            **{col: "" for col in cols.keys() if col not in sets.columns}
+        )
         sets = sets[cols.keys()].copy()
         sets = sets.rename(columns=cols)
 
         # make changes for readability (ms to s, min or hours)
         if human_readable:
-            sets['duration'] = sets['duration'].apply(printable_unit_duration)
-        sets = sets.fillna('')
+            sets["duration"] = sets["duration"].apply(printable_unit_duration)
+        sets = sets.fillna("")
         return df_to_printable(sets, delimiter, header=header)
-
 
     def add_annotation_file(self, src_path, dst_file, set: str, overwrite) -> Self:
         """
@@ -781,22 +993,30 @@ class AnnotationManager:
         """
         file_path = Path(src_path).resolve()
         target_path = Path(dst_file)
-        assert not target_path.is_absolute(), "parameter dst_file must be a relative path"
+        assert (
+            not target_path.is_absolute()
+        ), "parameter dst_file must be a relative path"
 
         destination = self.project.path / ANNOTATIONS / set / RAW / target_path
-        assert not destination.is_symlink(), f"target destination {destination} is annexed data in the dataset, please unlock it if you want to change its content"
-        assert (self.project.path / ANNOTATIONS / set / RAW).resolve() in destination.resolve().parents, f"target destination {destination} is outside the raw annotation set, aborting"
-        assert overwrite or not destination.exists(), f"target destination {destination} already exists, to overwrite it anyway, put the parameter overwrite as True"
+        assert (
+            not destination.is_symlink()
+        ), f"target destination {destination} is annexed data in the dataset, please unlock it if you want to change its content"
+        assert (
+            self.project.path / ANNOTATIONS / set / RAW
+        ).resolve() in destination.resolve().parents, f"target destination {destination} is outside the raw annotation set, aborting"
+        assert (
+            overwrite or not destination.exists()
+        ), f"target destination {destination} already exists, to overwrite it anyway, put the parameter overwrite as True"
 
         if file_path.suffixes[-1] != target_path.suffixes[-1]:
             logger_annotations.warning(
-                f"origin {file_path} and destination {target_path} have different file extensions, make sure this is intended")
+                f"origin {file_path} and destination {target_path} have different file extensions, make sure this is intended"
+            )
 
         os.makedirs(destination.parent, exist_ok=True)
         shutil.copyfile(file_path, destination)
 
         return self
-
 
     def remove_annotation_file(self, file, set: str) -> Self:
         """
@@ -814,15 +1034,22 @@ class AnnotationManager:
         assert not file_path.is_absolute(), "parameter file must be a relative path"
         destination = self.project.path / ANNOTATIONS / set / RAW / file_path
 
-        assert not destination.is_symlink(), f"target file {destination} is annexed data in the dataset, please unlock it if you want to remove it"
-        assert (self.project.path / ANNOTATIONS / set / RAW).resolve() in destination.resolve().parents, f"target file {destination} is outside the raw annotation set, aborting"
+        assert (
+            not destination.is_symlink()
+        ), f"target file {destination} is annexed data in the dataset, please unlock it if you want to remove it"
+        assert (
+            self.project.path / ANNOTATIONS / set / RAW
+        ).resolve() in destination.resolve().parents, (
+            f"target file {destination} is outside the raw annotation set, aborting"
+        )
 
         destination.unlink()
 
         return self
 
-
-    def rename_recording_filename(self, recording_filename: str, new_recording_filename: str) -> str:
+    def rename_recording_filename(
+        self, recording_filename: str, new_recording_filename: str
+    ) -> str:
         """
         Renames all references to a recording_filename in the annotation index to a new name. No check is carried out
         if the recording_filename given is not referenced in the index, the annotation index will be orphaned. Using values
@@ -837,25 +1064,44 @@ class AnnotationManager:
         """
         annotations = self.annotations.copy()
         annotations.loc[
-            annotations['recording_filename'] == recording_filename, 'recording_filename'] = new_recording_filename
+            annotations["recording_filename"] == recording_filename,
+            "recording_filename",
+        ] = new_recording_filename
         ovl = find_lines_involved_in_overlap(
-            annotations[annotations['recording_filename'] == new_recording_filename],
-            labels=['recording_filename', 'set'])
+            annotations[annotations["recording_filename"] == new_recording_filename],
+            labels=["recording_filename", "set"],
+        )
         if ovl[ovl == True].shape[0] == 0:
             self.annotations = annotations.reset_index(drop=True)
             self.write()
             return new_recording_filename
         else:
-            ovl = self.annotations[ovl][['set', 'annotation_filename']].values.tolist()
-            raise ValueError(f"Rename {recording_filename} to {new_recording_filename} would cause overlaps in the"
-                             f" annotation index for the following [set, annotation_filename] list: {ovl}")
+            ovl = self.annotations[ovl][["set", "annotation_filename"]].values.tolist()
+            raise ValueError(
+                f"Rename {recording_filename} to {new_recording_filename} would cause overlaps in the"
+                f" annotation index for the following [set, annotation_filename] list: {ovl}"
+            )
 
     def validate_annotation(self, annotation: dict) -> Tuple[List[str], List[str]]:
-        logger_annotations.info("Validating %s from %s...", annotation["annotation_filename"], annotation["set"])
+        """Read the converted file of an annotation and validate its segments.
+
+        :param annotation: annotation index line
+        :type annotation: dict
+        :return: a tuple containing the list of errors and the list of warnings
+        :rtype: Tuple[List[str], List[str]]
+        """
+        logger_annotations.info(
+            "Validating %s from %s...",
+            annotation["annotation_filename"],
+            annotation["set"],
+        )
         segments = IndexTable(
             "segments",
-            path=self.project.path /
-                 ANNOTATIONS / annotation["set"] / CONVERTED / str(annotation["annotation_filename"]),
+            path=self.project.path
+            / ANNOTATIONS
+            / annotation["set"]
+            / CONVERTED
+            / str(annotation["annotation_filename"]),
             columns=self.SEGMENTS_COLUMNS,
             validator=AnnotationManager.AnnotationValidator,
             enforce_dtypes=self.enforce_dtypes,
@@ -877,7 +1123,9 @@ class AnnotationManager:
         :return: errors and warnings of the index
         :rtype: tuple(str, str)
         """
-        assert isinstance(self.annotations, pd.DataFrame), f"Index is not loaded use .read() to load it from file"
+        assert isinstance(
+            self.annotations, pd.DataFrame
+        ), f"Index is not loaded use .read() to load it from file"
         table = IndexTable(
             "index",
             columns=self.INDEX_COLUMNS,
@@ -885,7 +1133,7 @@ class AnnotationManager:
         )
         table.df = self.annotations
         errors, warnings = table.validate()
-           
+
         return errors, warnings
 
     def validate(
@@ -924,33 +1172,54 @@ class AnnotationManager:
         while enforcing its good shape.
         """
         errors, warnings = self.validate_index()
-        assert len(errors) == 0, f"Current annotation index presents {len(errors)} error(s) and cannot be written"
+        assert (
+            len(errors) == 0
+        ), f"Current annotation index presents {len(errors)} error(s) and cannot be written"
         ", use .validate_index() for a complete list of errors and warnings"
 
-        self.annotations[
-            ["time_seek", "range_onset", "range_offset"]
-        ] = self.annotations[["time_seek", "range_onset", "range_offset"]].astype(np.int64)
-        self.annotations = self.annotations.sort_values(['imported_at','set', 'annotation_filename'])
-        self.annotations.to_csv(self.project.path / METADATA_FOLDER / ANNOTATIONS_CSV, index=False)
+        self.annotations[["time_seek", "range_onset", "range_offset"]] = (
+            self.annotations[["time_seek", "range_onset", "range_offset"]].astype(
+                np.int64
+            )
+        )
+        self.annotations = self.annotations.sort_values(
+            ["imported_at", "set", "annotation_filename"]
+        )
+        self.annotations.to_csv(
+            self.project.path / METADATA_FOLDER / ANNOTATIONS_CSV, index=False
+        )
 
         return self
 
-    def _write_set_metadata(self, setname, metadata, output_as_path: bool=False) -> Self:
+    def _write_set_metadata(
+        self, setname, metadata, output_as_path: bool = False
+    ) -> Self:
+        """Write the metadata of a set in its metannots.yml file.
+
+        :param setname: name of the set, or path to the set folder if output_as_path is True
+        :type setname: str | Path
+        :param metadata: metadata to write
+        :type metadata: dict
+        :param output_as_path: whether setname is a path to the set folder, defaults to False
+        :type output_as_path: bool, optional
+        :return: the current AnnotationManager
+        :rtype: Self
+        """
         if output_as_path:
-            with open(setname / METANNOTS, 'w') as stream:
+            with open(setname / METANNOTS, "w") as stream:
                 yaml.dump(metadata, stream)
             return self
 
-        assert setname in self.annotations['set'].unique(), f"set must exist"
+        assert setname in self.annotations["set"].unique(), f"set must exist"
 
-        with open(self.project.path / ANNOTATIONS / setname / METANNOTS, 'w') as stream:
+        with open(self.project.path / ANNOTATIONS / setname / METANNOTS, "w") as stream:
             yaml.dump(metadata, stream)
         return self
 
     def _check_for_outdated_merged_sets(self, sets: set = None) -> List[str]:
         """Checks the annotations dataframe for sets that were used in merged sets and modified afterwards.
         This method produces warnings and suggestions to update the considered merged sets.
-        
+
         :param sets: names of the original sets (sets used to merge) to consider.
         :type sets: set
         :return: List of warnings to give regarding the presence of outdated merged sets
@@ -959,32 +1228,48 @@ class AnnotationManager:
         warnings = []
 
         # make a copy of annotation index, keep only the last modification date for each set (will not detect specific cases like partial merge)
-        df = self.annotations.copy().sort_values(['set', 'imported_at']).groupby(['set']).last()
+        df = (
+            self.annotations.copy()
+            .sort_values(["set", "imported_at"])
+            .groupby(["set"])
+            .last()
+        )
 
         # build a dictionary capturing the last modification date for each set.
         last_modif = {}
         for i, row in df.iterrows():
-            last_modif[i] = row['imported_at']
+            last_modif[i] = row["imported_at"]
 
         # iterate through sets that were built from a merge and compare their last modification date to the one of their original set.
-        if 'merged_from' in df.columns:
-            merged_sets = df.dropna(subset=['merged_from'])[['merged_from', 'imported_at']]
+        if "merged_from" in df.columns:
+            merged_sets = df.dropna(subset=["merged_from"])[
+                ["merged_from", "imported_at"]
+            ]
             for i, row in merged_sets.iterrows():
-                for j in row['merged_from'].split(','):
-                    #if a list of sets was given and the set is not in that list, skip it
+                for j in row["merged_from"].split(","):
+                    # if a list of sets was given and the set is not in that list, skip it
                     if (sets is not None and j in sets) or sets is None:
                         if j not in last_modif:
-                            warnings.append("set {} was originally derived from set {} which does not exist anymore.\
-                             Consider adding the set {} or updating the information.".format(i,j,j))
+                            warnings.append(
+                                "set {} was originally derived from set {} which does not exist anymore.\
+                             Consider adding the set {} or updating the information.".format(
+                                    i, j, j
+                                )
+                            )
                         else:
-                            if row['imported_at'] < last_modif[j]:
-                                warnings.append("set {} is outdated because the {} set it is merged from was modified.\
-                                 Consider updating or rerunning the creation of the {} set.".format(i,j,i))
+                            if row["imported_at"] < last_modif[j]:
+                                warnings.append(
+                                    "set {} is outdated because the {} set it is merged from was modified.\
+                                 Consider updating or rerunning the creation of the {} set.".format(
+                                        i, j, i
+                                    )
+                                )
 
         return warnings
 
     def _import_annotation(
-        self, import_function: Callable[[str], pd.DataFrame],
+        self,
+        import_function: Callable[[str], pd.DataFrame],
         params: dict,
         annotation: dict,
         overwrite_existing: bool = False,
@@ -1007,40 +1292,72 @@ class AnnotationManager:
         annotation_filename = "{}_{}_{}.csv".format(
             source_recording, annotation["range_onset"], annotation["range_offset"]
         )
-        output_filename = ANNOTATIONS / annotation["set"] / CONVERTED / annotation_filename
+        output_filename = (
+            ANNOTATIONS / annotation["set"] / CONVERTED / annotation_filename
+        )
 
         # check if the annotation file already exists in dataset (same filename and same set)
-        if self.annotations[(self.annotations['set'] == annotation['set']) &
-                            (self.annotations['annotation_filename'] == annotation_filename)].shape[0] > 0:
+        if (
+            self.annotations[
+                (self.annotations["set"] == annotation["set"])
+                & (self.annotations["annotation_filename"] == annotation_filename)
+            ].shape[0]
+            > 0
+        ):
             if overwrite_existing:
-                logger_annotations.warning("Annotation file %s will be overwritten", output_filename)
+                logger_annotations.warning(
+                    "Annotation file %s will be overwritten", output_filename
+                )
 
             else:
-                annotation["error"] = f"annotation file {output_filename} already exists, to reimport it, use the overwrite_existing flag"
-                logger_annotations.error("Error: %s", annotation['error'])
-                annotation["imported_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                annotation["error"] = (
+                    f"annotation file {output_filename} already exists, to reimport it, use the overwrite_existing flag"
+                )
+                logger_annotations.error("Error: %s", annotation["error"])
+                annotation["imported_at"] = datetime.datetime.now().strftime(
+                    "%Y-%m-%d %H:%M:%S"
+                )
                 return annotation
 
         # find if there are annotation indexes in the same set that overlap the new annotation
         # as it is not possible to annotate multiple times the same audio stretch in the same set
-        ovl_annots = self.annotations[(self.annotations['set'] == annotation['set']) &
-                            (self.annotations['annotation_filename'] != annotation_filename) & #this condition avoid matching a line that should be overwritten (so has the same annotation_filename), it is dependent on the previous block!!!
-                            (self.annotations['recording_filename'] == annotation['recording_filename']) &
-                            (self.annotations['range_onset'] < annotation['range_offset']) &
-                            (self.annotations['range_offset'] > annotation['range_onset'])
-                            ]
+        ovl_annots = self.annotations[
+            (self.annotations["set"] == annotation["set"])
+            & (
+                self.annotations["annotation_filename"] != annotation_filename
+            )  # this condition avoid matching a line that should be overwritten (so has the same annotation_filename), it is dependent on the previous block!!!
+            & (
+                self.annotations["recording_filename"]
+                == annotation["recording_filename"]
+            )
+            & (self.annotations["range_onset"] < annotation["range_offset"])
+            & (self.annotations["range_offset"] > annotation["range_onset"])
+        ]
         if ovl_annots.shape[0] > 0:
-            array_tup = list(ovl_annots[['set','recording_filename','range_onset', 'range_offset']].astype(
-                {'range_onset': int, 'range_offset': int}).itertuples(index=False, name=None))
-            annotation["error"] = (f"importation for set <{annotation['set']}> recording <{annotation['recording_filename']}>"
-            f" from {annotation['range_onset']} to {annotation['range_offset']} cannot continue because it overlaps with these"
-            f" existing annotation lines: {array_tup}")
-            logger_annotations.error("Error: %s", annotation['error'])
-            #(f"Error: {annotation['error']}")
-            annotation["imported_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            array_tup = list(
+                ovl_annots[["set", "recording_filename", "range_onset", "range_offset"]]
+                .astype({"range_onset": int, "range_offset": int})
+                .itertuples(index=False, name=None)
+            )
+            annotation["error"] = (
+                f"importation for set <{annotation['set']}> recording <{annotation['recording_filename']}>"
+                f" from {annotation['range_onset']} to {annotation['range_offset']} cannot continue because it overlaps with these"
+                f" existing annotation lines: {array_tup}"
+            )
+            logger_annotations.error("Error: %s", annotation["error"])
+            # (f"Error: {annotation['error']}")
+            annotation["imported_at"] = datetime.datetime.now().strftime(
+                "%Y-%m-%d %H:%M:%S"
+            )
             return annotation
 
-        path = self.project.path / ANNOTATIONS / annotation["set"] / RAW / annotation["raw_filename"]
+        path = (
+            self.project.path
+            / ANNOTATIONS
+            / annotation["set"]
+            / RAW
+            / annotation["raw_filename"]
+        )
         annotation_format = annotation["format"]
 
         df = None
@@ -1052,27 +1369,46 @@ class AnnotationManager:
 
         try:
             if callable(import_function):
-                if annotation_format not in [*converters.keys(), 'custom', 'NA']:
+                if annotation_format not in [*converters.keys(), "custom", "NA"]:
                     raise ValueError(
-                        "Unrecognized format {}. Use 'custom' for formats unknown to the package".format(annotation_format)
+                        "Unrecognized format {}. Use 'custom' for formats unknown to the package".format(
+                            annotation_format
+                        )
                     )
                 df = import_function(path)
                 if not isinstance(df, pd.DataFrame):
                     raise ValueError(
                         "provided import_function {} did not return a dataframe, it must return one".format(
-                            getattr(import_function, '__name__', repr(import_function)))
+                            getattr(import_function, "__name__", repr(import_function))
+                        )
                     )
                 has_incorrect_cols = (
-                    "segment_onset" not in df.columns or
-                    "segment_offset" not in df.columns or
-                    ((not pd.api.types.is_integer_dtype(df['segment_onset'].dtype) or
-                    not pd.api.types.is_integer_dtype(df['segment_offset'].dtype)) and not df.empty)
+                    "segment_onset" not in df.columns
+                    or "segment_offset" not in df.columns
+                    or (
+                        (
+                            not pd.api.types.is_integer_dtype(df["segment_onset"].dtype)
+                            or not pd.api.types.is_integer_dtype(
+                                df["segment_offset"].dtype
+                            )
+                        )
+                        and not df.empty
+                    )
                 )
                 if has_incorrect_cols:
                     raise ValueError(
                         "provided import_function <{}> return dataframe does not contain integer columns <segment_onset> and <segment_offset>".format(
-                            getattr(import_function, '__name__', repr(import_function)[:20] + '...' if len(repr(import_function)) > 20 else ''))
-                    )        
+                            getattr(
+                                import_function,
+                                "__name__",
+                                (
+                                    repr(import_function)[:20] + "..."
+                                    if len(repr(import_function)) > 20
+                                    else ""
+                                ),
+                            )
+                        )
+                    )
             elif annotation_format in converters:
                 converter = converters[annotation_format]
                 df = converter.convert(path, filter, **params)
@@ -1084,12 +1420,18 @@ class AnnotationManager:
                 )
         except:
             annotation["error"] = traceback.format_exc()
-            logger_annotations.error("An error occurred while processing '%s'", path, exc_info=True)
-            annotation["imported_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            logger_annotations.error(
+                "An error occurred while processing '%s'", path, exc_info=True
+            )
+            annotation["imported_at"] = datetime.datetime.now().strftime(
+                "%Y-%m-%d %H:%M:%S"
+            )
             return annotation
 
         if df is None or not isinstance(df, pd.DataFrame):
-            annotation["imported_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            annotation["imported_at"] = datetime.datetime.now().strftime(
+                "%Y-%m-%d %H:%M:%S"
+            )
             return annotation
 
         if not df.shape[1]:
@@ -1168,17 +1510,26 @@ class AnnotationManager:
         assert_columns_presence("input", input_processed, required_columns)
 
         input_processed["range_onset"] = input_processed["range_onset"].astype(np.int64)
-        input_processed["range_offset"] = input_processed["range_offset"].astype(np.int64)
+        input_processed["range_offset"] = input_processed["range_offset"].astype(
+            np.int64
+        )
 
-        assert (input_processed["range_offset"] > input_processed["range_onset"]).all(), "range_offset must be greater than range_onset"
-        assert (input_processed["range_onset"] >= 0).all(), "range_onset must be greater or equal to 0"
+        assert (
+            input_processed["range_offset"] > input_processed["range_onset"]
+        ).all(), "range_offset must be greater than range_onset"
+        assert (
+            input_processed["range_onset"] >= 0
+        ).all(), "range_onset must be greater or equal to 0"
         if "duration" in self.project.recordings.columns:
-            assert (input_processed["range_offset"] <= input_processed.merge(self.project.recordings,
-                                                                             how='left',
-                                                                             on='recording_filename',
-                                                                             validate='m:1',
-                                                                             suffixes=('_input', ''),
-                                                                             ).reset_index()["duration"]
+            assert (
+                input_processed["range_offset"]
+                <= input_processed.merge(
+                    self.project.recordings,
+                    how="left",
+                    on="recording_filename",
+                    validate="m:1",
+                    suffixes=("_input", ""),
+                ).reset_index()["duration"]
             ).all(), "range_offset must be smaller than the duration of the recording"
 
         missing_recordings = input_processed[
@@ -1200,28 +1551,39 @@ class AnnotationManager:
         #     ". Use custom if you are using a custom format unknown to the package")
         builtin = input_processed[input_processed["format"].isin(converters.keys())]
         if not builtin["format"].map(lambda f: converters[f].THREAD_SAFE).all():
-            logger_annotations.warning("warning: some of the converters do not support multithread importation; running on 1 thread")
+            logger_annotations.warning(
+                "warning: some of the converters do not support multithread importation; running on 1 thread"
+            )
             threads = 1
 
-        #if the input to import has overlaps in it, raise an error immediately, nothing will be imported
-        ovl_ranges = find_lines_involved_in_overlap(input_processed, labels=['recording_filename','set'])
+        # if the input to import has overlaps in it, raise an error immediately, nothing will be imported
+        ovl_ranges = find_lines_involved_in_overlap(
+            input_processed, labels=["recording_filename", "set"]
+        )
         if ovl_ranges[ovl_ranges == True].shape[0] > 0:
             ovl_ranges = ovl_ranges[ovl_ranges].index.values.tolist()
-            raise ValueError(f"the ranges given to import have overlaps on indexes : {ovl_ranges}")
+            raise ValueError(
+                f"the ranges given to import have overlaps on indexes : {ovl_ranges}"
+            )
 
         if threads == 1:
             imported = input_processed.apply(
-                partial(self._import_annotation, import_function,
-                                                {"new_tiers": new_tiers},
-                                                overwrite_existing=overwrite_existing
-                        ), axis=1
+                partial(
+                    self._import_annotation,
+                    import_function,
+                    {"new_tiers": new_tiers},
+                    overwrite_existing=overwrite_existing,
+                ),
+                axis=1,
             ).to_dict(orient="records")
         else:
             with mp.Pool(processes=threads if threads > 0 else mp.cpu_count()) as pool:
                 imported = pool.map(
-                    partial(self._import_annotation, import_function,
-                                                    {"new_tiers": new_tiers},
-                                                    overwrite_existing=overwrite_existing
+                    partial(
+                        self._import_annotation,
+                        import_function,
+                        {"new_tiers": new_tiers},
+                        overwrite_existing=overwrite_existing,
                     ),
                     input_processed.to_dict(orient="records"),
                 )
@@ -1233,39 +1595,50 @@ class AnnotationManager:
             inplace=True,
         )
 
-        if 'error' in imported.columns:
+        if "error" in imported.columns:
             errors = imported[~imported["error"].isnull()]
             imported = imported[imported["error"].isnull()]
-            #when errors occur, separate them in a different csv in extra
+            # when errors occur, separate them in a different csv in extra
             if errors.shape[0] > 0:
-                output = self.project.path / "extra" / "errors_import_{}.csv".format(datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+                output = (
+                    self.project.path
+                    / "extra"
+                    / "errors_import_{}.csv".format(
+                        datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+                    )
+                )
                 errors.to_csv(output, index=False)
                 logger_annotations.info("Errors summary exported to %s", output)
         else:
             errors = None
 
-        #self.read()
-        self.annotations = pd.concat([self.annotations, imported], sort=False).reset_index(drop=True)
-        #at this point, 2 lines with same set and annotation_filename can happen if specified overwrite,
+        # self.read()
+        self.annotations = pd.concat(
+            [self.annotations, imported], sort=False
+        ).reset_index(drop=True)
+        # at this point, 2 lines with same set and annotation_filename can happen if specified overwrite,
         # dropping duplicates remove the first importation and keeps the more recent one
-        self.annotations = self.annotations.sort_values('imported_at').drop_duplicates(subset=["set","recording_filename","range_onset","range_offset"], keep='last')
+        self.annotations = self.annotations.sort_values("imported_at").drop_duplicates(
+            subset=["set", "recording_filename", "range_onset", "range_offset"],
+            keep="last",
+        )
         self._read_sets_metadata()
         self.write()
 
-        sets = set(input_processed['set'].unique())
-        outdated_sets = self._check_for_outdated_merged_sets(sets= sets)
+        sets = set(input_processed["set"].unique())
+        outdated_sets = self._check_for_outdated_merged_sets(sets=sets)
         for warning in outdated_sets:
             logger_annotations.warning("warning: %s", warning)
 
         return imported, errors
 
     def _derive_annotation(
-            self,
-            annotation: dict,
-            derivator: Derivator,
-            output_set: str,
-            overwrite_existing: bool = False,
-            output_as_path = False,
+        self,
+        annotation: dict,
+        derivator: Derivator,
+        output_set: str,
+        overwrite_existing: bool = False,
+        output_as_path=False,
     ) -> dict:
         """import and convert ``annotation``. This function should not be called outside of this class.
 
@@ -1283,9 +1656,9 @@ class AnnotationManager:
         :rtype: dict
         """
         annotation_result = annotation.copy()
-        annotation_result['set'] = output_set
-        annotation_result['format'] = "NA"
-        annotation_result['merged_from'] = annotation['set']
+        annotation_result["set"] = output_set
+        annotation_result["format"] = "NA"
+        annotation_result["merged_from"] = annotation["set"]
 
         source_recording = os.path.splitext(annotation["recording_filename"])[0]
         annotation_filename = "{}_{}_{}.csv".format(
@@ -1297,55 +1670,110 @@ class AnnotationManager:
             output_filename = Path(output_set) / CONVERTED / annotation_filename
 
         # check if the annotation file already exists in dataset (same filename and same set)
-        if self.annotations[(self.annotations['set'] == output_set) &
-                            (self.annotations['annotation_filename'] == annotation_filename)].shape[0] > 0:
+        if (
+            self.annotations[
+                (self.annotations["set"] == output_set)
+                & (self.annotations["annotation_filename"] == annotation_filename)
+            ].shape[0]
+            > 0
+        ):
             if overwrite_existing:
-                logger_annotations.warning("Derived file %s will be overwritten", output_filename)
+                logger_annotations.warning(
+                    "Derived file %s will be overwritten", output_filename
+                )
 
             else:
-                logger_annotations.warning("File %s already exists. To overwrite, specify parameter ''overwrite_existing'' to True", output_filename)
+                logger_annotations.warning(
+                    "File %s already exists. To overwrite, specify parameter ''overwrite_existing'' to True",
+                    output_filename,
+                )
                 return annotation_result
 
         # find if there are annotation indexes in the same set that overlap the new annotation
         # as it is not possible to annotate multiple times the same audio stretch in the same set
-        ovl_annots = self.annotations[(self.annotations['set'] == output_set) &
-                                      (self.annotations[
-                                           'annotation_filename'] != annotation_filename) &  # this condition avoid matching a line that should be overwritten (so has the same annotation_filename), it is dependent on the previous block!!!
-                                      (self.annotations['recording_filename'] == annotation['recording_filename']) &
-                                      (self.annotations['range_onset'] < annotation['range_offset']) &
-                                      (self.annotations['range_offset'] > annotation['range_onset'])
-                                      ]
+        ovl_annots = self.annotations[
+            (self.annotations["set"] == output_set)
+            & (
+                self.annotations["annotation_filename"] != annotation_filename
+            )  # this condition avoid matching a line that should be overwritten (so has the same annotation_filename), it is dependent on the previous block!!!
+            & (
+                self.annotations["recording_filename"]
+                == annotation["recording_filename"]
+            )
+            & (self.annotations["range_onset"] < annotation["range_offset"])
+            & (self.annotations["range_offset"] > annotation["range_onset"])
+        ]
         if ovl_annots.shape[0] > 0:
             array_tup = list(
-                ovl_annots[['set', 'recording_filename', 'range_onset', 'range_offset']].itertuples(index=False,
-                                                                                                    name=None))
-            annotation_result["error"] = (f"derivation for set <{output_set}> recording "
-            "<{annotation['recording_filename']}> from {annotation['range_onset']} to {annotation['range_offset']} "
-            "cannot continue because it overlaps with these existing annotation lines: {array_tup} . You could try "
-            "removing entirely the set and trying again.")
-            logger_annotations.error("Error: %s", annotation_result['error'])
+                ovl_annots[
+                    ["set", "recording_filename", "range_onset", "range_offset"]
+                ].itertuples(index=False, name=None)
+            )
+            annotation_result["error"] = (
+                f"derivation for set <{output_set}> recording "
+                "<{annotation['recording_filename']}> from {annotation['range_onset']} to {annotation['range_offset']} "
+                "cannot continue because it overlaps with these existing annotation lines: {array_tup} . You could try "
+                "removing entirely the set and trying again."
+            )
+            logger_annotations.error("Error: %s", annotation_result["error"])
             # (f"Error: {annotation['error']}")
-            annotation_result["imported_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            annotation_result["imported_at"] = datetime.datetime.now().strftime(
+                "%Y-%m-%d %H:%M:%S"
+            )
             return annotation_result
 
-        path = self.project.path / ANNOTATIONS / annotation["set"] / CONVERTED / annotation["annotation_filename"]
+        path = (
+            self.project.path
+            / ANNOTATIONS
+            / annotation["set"]
+            / CONVERTED
+            / annotation["annotation_filename"]
+        )
 
-        #TODO CHECK FOR DTYPES, enforcing dtypes of converted annotation files will become standard in a future update
-        df_input = pd.read_csv(path, dtype_backend='numpy_nullable')
+        # TODO CHECK FOR DTYPES, enforcing dtypes of converted annotation files will become standard in a future update
+        df_input = pd.read_csv(path, dtype_backend="numpy_nullable")
         df = None
 
         def bad_derivation(annotation_dict, msg_err, error, path_file):
+            """Record the current exception as the error of a failed derivation.
+
+            :param annotation_dict: annotation index line being derived
+            :type annotation_dict: dict
+            :param msg_err: error message
+            :type msg_err: str
+            :param error: exception raised
+            :type error: Exception
+            :param path_file: path of the file being processed
+            :type path_file: str
+            :return: the annotation index line with its error and import date
+            :rtype: dict
+            """
             annotation_dict["error"] = traceback.format_exc()
-            logger_annotations.error("An error occurred while processing '%s'", path_file)
-            annotation_dict["imported_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            logger_annotations.error(
+                "An error occurred while processing '%s'", path_file
+            )
+            annotation_dict["imported_at"] = datetime.datetime.now().strftime(
+                "%Y-%m-%d %H:%M:%S"
+            )
             return annotation_dict
 
         # get all the metadata into a single dictionary for the derivation function
-        rec_dict = self.project.recordings[
-            self.project.recordings['recording_filename'] == annotation['recording_filename']].iloc[0].to_dict()
-        chi_dict = self.project.children[
-            self.project.children['child_id'] == rec_dict['child_id']].iloc[0].to_dict()
-        set_dict = self.sets[self.sets.index == annotation['set']].iloc[0].to_dict()
+        rec_dict = (
+            self.project.recordings[
+                self.project.recordings["recording_filename"]
+                == annotation["recording_filename"]
+            ]
+            .iloc[0]
+            .to_dict()
+        )
+        chi_dict = (
+            self.project.children[
+                self.project.children["child_id"] == rec_dict["child_id"]
+            ]
+            .iloc[0]
+            .to_dict()
+        )
+        set_dict = self.sets[self.sets.index == annotation["set"]].iloc[0].to_dict()
         metadata = {**chi_dict, **rec_dict, **set_dict, **annotation}
 
         # apply the derivation to the annotation dataframe
@@ -1361,7 +1789,9 @@ class AnnotationManager:
             return bad_derivation(annotation_result, msg, msg, path)
 
         # if the derivation does not contain the required columns of annotations
-        if not {c.name for c in self.SEGMENTS_COLUMNS if c.required}.issubset(df.columns):
+        if not {c.name for c in self.SEGMENTS_COLUMNS if c.required}.issubset(
+            df.columns
+        ):
             required = {c.name for c in self.SEGMENTS_COLUMNS if c.required}
             msg = f"DataFrame result of <{derivator}> derive method does not contain the required {required}"
             return bad_derivation(annotation_result, msg, msg, path)
@@ -1411,14 +1841,15 @@ class AnnotationManager:
 
         return annotation_result
 
-    def derive_annotations(self,
-                           input_set: str,
-                           output_set: str,
-                           derivation: Union[str, Callable],
-                           derivation_metadata=None,
-                           threads: int = -1,
-                           overwrite_existing: bool = False,
-                           ) -> (pd.DataFrame, pd.DataFrame):
+    def derive_annotations(
+        self,
+        input_set: str,
+        output_set: str,
+        derivation: Union[str, Callable],
+        derivation_metadata=None,
+        threads: int = -1,
+        overwrite_existing: bool = False,
+    ) -> (pd.DataFrame, pd.DataFrame):
         """Derive annotations. From an existing set of annotations, create a new set that derive its result from
         the original set
 
@@ -1438,34 +1869,43 @@ class AnnotationManager:
         :rtype: tuple(pd.DataFrame, pd.DataFrame)
         """
         return self._derive_annotations(
-                            input_set=input_set,
-                            output_set=output_set,
-                            derivation=derivation,
-                            derivation_metadata=derivation_metadata,
-                            threads=threads,
-                            overwrite_existing=overwrite_existing,
-                            output_as_path=False,
-                            )
+            input_set=input_set,
+            output_set=output_set,
+            derivation=derivation,
+            derivation_metadata=derivation_metadata,
+            threads=threads,
+            overwrite_existing=overwrite_existing,
+            output_as_path=False,
+        )
 
-    def _derive_annotations(self,
-                           input_set: str,
-                           output_set: str,
-                           derivation: Union[str, Callable],
-                           derivation_metadata=None,
-                           threads: int = -1,
-                           overwrite_existing: bool = False,
-                           output_as_path: bool = False,
-                           ) -> (pd.DataFrame, pd.DataFrame):
+    def _derive_annotations(
+        self,
+        input_set: str,
+        output_set: str,
+        derivation: Union[str, Callable],
+        derivation_metadata=None,
+        threads: int = -1,
+        overwrite_existing: bool = False,
+        output_as_path: bool = False,
+    ) -> (pd.DataFrame, pd.DataFrame):
         """
         Derive annotations. Same as the public routine, except specifying `output_as_path==True`
         will direct your outputs to a chosen folder anywhere on the filesystem
         """
-        input_processed = self.annotations[self.annotations['set'] == input_set].copy()
-        assert not input_processed.empty, "Input set {0} does not exist,\
-         existing sets are in the 'set' column of {1}".format(input_set, ANNOTATIONS_CSV)
+        input_processed = self.annotations[self.annotations["set"] == input_set].copy()
+        assert (
+            not input_processed.empty
+        ), "Input set {0} does not exist,\
+         existing sets are in the 'set' column of {1}".format(
+            input_set, ANNOTATIONS_CSV
+        )
 
-        assert input_set != output_set, "Input set {0} should be different than output\
-         set {1}".format(input_set, output_set)
+        assert (
+            input_set != output_set
+        ), "Input set {0} should be different than output\
+         set {1}".format(
+            input_set, output_set
+        )
 
         # check the existence of the derivation function and that it is callable or predefined
         if callable(derivation):
@@ -1477,29 +1917,34 @@ class AnnotationManager:
                 derivator = derivation
             else:
                 raise ValueError(
-                    "derivation value '{}' unknown, use one of {}, a callable function or a Derivator object".format(derivation, DERIVATIONS.keys())
+                    "derivation value '{}' unknown, use one of {}, a callable function or a Derivator object".format(
+                        derivation, DERIVATIONS.keys()
+                    )
                 )
 
         if threads == 1:
             # apply the derivation function to each annotation file that needs to be derived (sequential)
             imported = input_processed.apply(
-                partial(self._derive_annotation,
-                        derivator=derivator,
-                        output_set=output_set,
-                        overwrite_existing=overwrite_existing,
-                        output_as_path=output_as_path,
-                        ), axis=1
+                partial(
+                    self._derive_annotation,
+                    derivator=derivator,
+                    output_set=output_set,
+                    overwrite_existing=overwrite_existing,
+                    output_as_path=output_as_path,
+                ),
+                axis=1,
             ).to_dict(orient="records")
         else:
             # apply the derivation function to each annotation file that needs to be derived (threaded)
             with mp.Pool(processes=threads if threads > 0 else mp.cpu_count()) as pool:
                 imported = pool.map(
-                    partial(self._derive_annotation,
-                            derivator=derivator,
-                            output_set=output_set,
-                            overwrite_existing=overwrite_existing,
-                            output_as_path=output_as_path,
-                            ),
+                    partial(
+                        self._derive_annotation,
+                        derivator=derivator,
+                        output_set=output_set,
+                        overwrite_existing=overwrite_existing,
+                        output_as_path=output_as_path,
+                    ),
                     input_processed.to_dict(orient="records"),
                 )
 
@@ -1512,14 +1957,19 @@ class AnnotationManager:
         )
 
         # if at least 1 error occurred
-        if 'error' in imported.columns:
+        if "error" in imported.columns:
             # separate importations that resulted in error from successful ones
             errors = imported[~imported["error"].isnull()]
             imported = imported[imported["error"].isnull()]
             # when errors occur, separate them in a different csv in extra
             if errors.shape[0] > 0:
-                output = self.project.path / EXTRA / "errors_derive_{}.csv".format(
-                    datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+                output = (
+                    self.project.path
+                    / EXTRA
+                    / "errors_derive_{}.csv".format(
+                        datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+                    )
+                )
                 errors.to_csv(output, index=False)
                 logger_annotations.info("Errors summary exported to %s", output)
         else:
@@ -1527,28 +1977,40 @@ class AnnotationManager:
 
         # metadata for the set is inherited from the set it derives from, some fields are automatically updated
         # set_metadata = self.sets.loc[input_set].to_dict()
-        set_metadata = {} # let's initialize empty, inheritance of all metadata is probably not ideal
+        set_metadata = (
+            {}
+        )  # let's initialize empty, inheritance of all metadata is probably not ideal
         set_metadata.update(derivator.get_auto_metadata(self, input_set, output_set))
-        set_metadata.update({'method': 'derivation',
-                             'ChildProject_version': __version__,
-                             'derivator_object': derivator.__repr__(),
-                             'date_annotation': datetime.datetime.now().strftime("%Y-%m-%d")})
+        set_metadata.update(
+            {
+                "method": "derivation",
+                "ChildProject_version": __version__,
+                "derivator_object": derivator.__repr__(),
+                "date_annotation": datetime.datetime.now().strftime("%Y-%m-%d"),
+            }
+        )
         if derivation_metadata is not None:
             set_metadata.update(derivation_metadata)
 
         # here we add the new lines of imported annotations to the annotations.csv file
-        #self.read()
-        self.annotations = pd.concat([self.annotations, imported], sort=False).reset_index(drop=True)
+        # self.read()
+        self.annotations = pd.concat(
+            [self.annotations, imported], sort=False
+        ).reset_index(drop=True)
         # at this point, 2 lines with same set and annotation_filename can happen if specified overwrite,
         # dropping duplicates remove the first importation and keeps the more recent one
-        self.annotations = self.annotations.sort_values('imported_at').drop_duplicates(
-            subset=["set", "recording_filename", "range_onset", "range_offset"], keep='last')
+        self.annotations = self.annotations.sort_values("imported_at").drop_duplicates(
+            subset=["set", "recording_filename", "range_onset", "range_offset"],
+            keep="last",
+        )
         # write the derived set metadata only if some lines were correctly imported
         if imported.shape[0]:
             try:
                 self._write_set_metadata(output_set, set_metadata, output_as_path)
             except Exception as e:
-                logger_annotations.error(f"Could not write set metadata for {output_set}")
+                logger_annotations.error(
+                    f"Could not write set metadata for {output_set}"
+                )
 
         if output_as_path:
             # At this point the outputs are where they need to be, but the below functions will not run
@@ -1559,7 +2021,7 @@ class AnnotationManager:
         self._read_sets_metadata()
         self.write()
 
-        sets = set(input_processed['set'].unique())
+        sets = set(input_processed["set"].unique())
 
         # this block should be executed everytime we change annotations.csv
         # it checks that sets that are derived or merged from others are not outdated
@@ -1584,7 +2046,9 @@ class AnnotationManager:
 
         path = self.project.path / ANNOTATIONS / annotation_set
         if path.exists():
-            candidates = list(set([f.name for f in path.iterdir()]) - {"raw", "converted"})
+            candidates = list(
+                set([f.name for f in path.iterdir()]) - {"raw", "converted"}
+            )
             for candidate in candidates:
                 subset = Path(annotation_set) / candidate
 
@@ -1618,14 +2082,18 @@ class AnnotationManager:
         try:
             rmtree(path)
         except:
-            logger_annotations.info("could not delete '%s', as it does not exist (yet?)", path)
+            logger_annotations.info(
+                "could not delete '%s', as it does not exist (yet?)", path
+            )
             pass
 
-        self.annotations = self.annotations[self.annotations["set"] != annotation_set].reset_index(drop=True)
+        self.annotations = self.annotations[
+            self.annotations["set"] != annotation_set
+        ].reset_index(drop=True)
         self._read_sets_metadata()
         self.write()
 
-        outdated_sets = self._check_for_outdated_merged_sets(sets= {annotation_set})
+        outdated_sets = self._check_for_outdated_merged_sets(sets={annotation_set})
         for warning in outdated_sets:
             logger_annotations.warning("warning: %s", warning)
 
@@ -1657,13 +2125,21 @@ class AnnotationManager:
         new_path = self.project.path / ANNOTATIONS / new_set
 
         if not current_path.exists():
-            raise FileNotFoundError("No such file or directory: '{}'".format(current_path))
+            raise FileNotFoundError(
+                "No such file or directory: '{}'".format(current_path)
+            )
 
         if new_path.exists():
             if (new_path / RAW).exists():
-                raise FileExistsError("raw folder '{}' already exists, aborting".format(new_path / RAW))
+                raise FileExistsError(
+                    "raw folder '{}' already exists, aborting".format(new_path / RAW)
+                )
             if (new_path / CONVERTED).exists():
-                raise FileExistsError("converted folder '{}' already exists, aborting".format(new_path / CONVERTED))
+                raise FileExistsError(
+                    "converted folder '{}' already exists, aborting".format(
+                        new_path / CONVERTED
+                    )
+                )
 
         if self.annotations[self.annotations["set"] == new_set].shape[0] > 0:
             raise ValueError("'{}' set already exists in the index".format(new_set))
@@ -1674,7 +2150,9 @@ class AnnotationManager:
             and not recursive
         ):
             raise ValueError(
-                "set '{}' have no indexed annotation, aborting. use ignore_errors to force".format(annotation_set)
+                "set '{}' have no indexed annotation, aborting. use ignore_errors to force".format(
+                    annotation_set
+                )
             )
 
         subsets = []
@@ -1704,29 +2182,51 @@ class AnnotationManager:
         if (current_path / METANNOTS).exists():
             move(current_path / METANNOTS, new_path / METANNOTS)
 
-        self.annotations.loc[
-            (self.annotations["set"] == annotation_set), "set"
-        ] = new_set
+        self.annotations.loc[(self.annotations["set"] == annotation_set), "set"] = (
+            new_set
+        )
 
         # find the merged from lines that should be updated and update them
-        if 'merged_from' in self.annotations.columns:
-            merged_from = self.annotations['merged_from'].astype(str).str.split(',')
-            matches = [False if not isinstance(s, list) else annotation_set in s for s in merged_from.values.tolist()]
+        if "merged_from" in self.annotations.columns:
+            merged_from = self.annotations["merged_from"].astype(str).str.split(",")
+            matches = [
+                False if not isinstance(s, list) else annotation_set in s
+                for s in merged_from.values.tolist()
+            ]
 
             def update_mf(old_list, old, new):
+                """Replace a set name by a new one in a comma separated list of sets.
+
+                :param old_list: list of set names
+                :type old_list: list
+                :param old: set name to replace
+                :type old: str
+                :param new: new set name
+                :type new: str
+                :return: comma separated list of set names
+                :rtype: str
+                """
                 res = set(old_list)
                 res.discard(old)
                 res.add(new)
-                return ','.join(res)
+                return ",".join(res)
 
-            self.annotations.loc[matches, 'merged_from'] = merged_from[matches].apply(partial(update_mf, old=annotation_set,new=new_set))
+            self.annotations.loc[matches, "merged_from"] = merged_from[matches].apply(
+                partial(update_mf, old=annotation_set, new=new_set)
+            )
         self.annotations = self.annotations.reset_index(drop=True)
         self.write()
 
         return self
 
     def merge_annotations(
-        self, left_columns, right_columns, columns, output_set, input, skip_existing: bool = False
+        self,
+        left_columns,
+        right_columns,
+        columns,
+        output_set,
+        input,
+        skip_existing: bool = False,
     ) -> pd.DataFrame:
         """From 2 DataFrames listing the annotation indexes to merge together (those indexes should come from
         the intersection of the left_set and right_set indexes), the listing of the columns
@@ -1743,8 +2243,8 @@ class AnnotationManager:
         :type output_set: str
         :param input: annotation indexes to use for the merge, contains keys 'left_annotations' and 'right_annotations' to separate indexes from left and right set
         :type input: dict
-        :param input:
-        :type input: bool
+        :param skip_existing: skip the lines whose merged converted file already exists, defaults to False
+        :type skip_existing: bool, optional
         :return: annotation indexes created by the merge, should be added to annotations.csv
         :rtype: pandas.DataFrame
         """
@@ -1755,10 +2255,14 @@ class AnnotationManager:
         # start the new annotations from a copy of the left set
         annotations = left_annotations.copy()
         # store the annotation filenames used to keep a reference to those existing files
-        annotations['left_annotation_filename'] = annotations["annotation_filename"]
-        annotations['right_annotation_filename'] = right_annotations['annotation_filename']
+        annotations["left_annotation_filename"] = annotations["annotation_filename"]
+        annotations["right_annotation_filename"] = right_annotations[
+            "annotation_filename"
+        ]
         # populate the raw_filename column with the raw filenames of the sets used to merge, separated by a comma
-        annotations['raw_filename'] = left_annotations['raw_filename'] + ',' + right_annotations['raw_filename']
+        annotations["raw_filename"] = (
+            left_annotations["raw_filename"] + "," + right_annotations["raw_filename"]
+        )
         # package version is the version used by the merge, not the one used in the merged sets
         annotations["package_version"] = __version__
 
@@ -1774,33 +2278,54 @@ class AnnotationManager:
             axis=1,
         )
         # store in 'merged_from' the names of the sets it was merged from
-        annotations['merged_from'] = ','.join(np.concatenate([left_annotations['set'].unique() , right_annotations['set'].unique()]))
+        annotations["merged_from"] = ",".join(
+            np.concatenate(
+                [left_annotations["set"].unique(), right_annotations["set"].unique()]
+            )
+        )
         # the timestamps will be recomputed from the start of the file, so time_seek is always 0 on a merged set
-        annotations['time_seek'] = 0
+        annotations["time_seek"] = 0
 
         # if skip existing, only keep the line where the resulting converted file does not already exist (even as a broken symlink)
         if skip_existing:
-            annotations = annotations[~annotations['annotation_filename'].map(lambda x:
-                os.path.lexists(self.project.path / ANNOTATIONS / output_set / CONVERTED / x))]
-            left_annotations = left_annotations[left_annotations['annotation_filename'].isin(
-                annotations['left_annotation_filename'].to_list())]
-            right_annotations = right_annotations[right_annotations['annotation_filename'].isin(
-                annotations['right_annotation_filename'].to_list())]
+            annotations = annotations[
+                ~annotations["annotation_filename"].map(
+                    lambda x: os.path.lexists(
+                        self.project.path / ANNOTATIONS / output_set / CONVERTED / x
+                    )
+                )
+            ]
+            left_annotations = left_annotations[
+                left_annotations["annotation_filename"].isin(
+                    annotations["left_annotation_filename"].to_list()
+                )
+            ]
+            right_annotations = right_annotations[
+                right_annotations["annotation_filename"].isin(
+                    annotations["right_annotation_filename"].to_list()
+                )
+            ]
 
         annotations["set"] = output_set
 
         # check the presence of the converted files in the left_set
         left_annotation_files = [
-            self.project.path / ANNOTATIONS / a["set"] / CONVERTED / a["annotation_filename"]
+            self.project.path
+            / ANNOTATIONS
+            / a["set"]
+            / CONVERTED
+            / a["annotation_filename"]
             for a in left_annotations.to_dict(orient="records")
         ]
-        left_missing_annotations = [
-            f for f in left_annotation_files if not f.exists()
-        ]
+        left_missing_annotations = [f for f in left_annotation_files if not f.exists()]
 
         # check the presence of the converted files in the right_set
         right_annotation_files = [
-            self.project.path / ANNOTATIONS / a["set"] / CONVERTED / a["annotation_filename"]
+            self.project.path
+            / ANNOTATIONS
+            / a["set"]
+            / CONVERTED
+            / a["annotation_filename"]
             for a in right_annotations.to_dict(orient="records")
         ]
         right_missing_annotations = [
@@ -1857,7 +2382,7 @@ class AnnotationManager:
             + ","
             + output_segments["raw_filename_y"].fillna("")
         )
-        output_segments["raw_filename"] = output_segments["raw_filename"].str.strip(',')
+        output_segments["raw_filename"] = output_segments["raw_filename"].str.strip(",")
         output_segments.drop(
             columns=["raw_filename_x", "raw_filename_y", "time_seek"], inplace=True
         )
@@ -1867,7 +2392,10 @@ class AnnotationManager:
                 output_segments[key] = columns[key]
 
         # drop unused columns, get the correct datetime and store it in imported_at
-        annotations.drop(columns=['right_annotation_filename', 'left_annotation_filename'], inplace=True)
+        annotations.drop(
+            columns=["right_annotation_filename", "left_annotation_filename"],
+            inplace=True,
+        )
         annotations["imported_at"] = datetime.datetime.now().strftime(
             "%Y-%m-%d %H:%M:%S"
         )
@@ -1878,9 +2406,16 @@ class AnnotationManager:
             annotation_filename = annotation["annotation_filename"]
             annotation_set = annotation["set"]
 
-            os.makedirs((self.project.path / ANNOTATIONS / annotation_set / CONVERTED / annotation_filename).parent,
-                        exist_ok=True,
-                        )
+            os.makedirs(
+                (
+                    self.project.path
+                    / ANNOTATIONS
+                    / annotation_set
+                    / CONVERTED
+                    / annotation_filename
+                ).parent,
+                exist_ok=True,
+            )
 
             segments = output_segments[output_segments["interval"] == interval]
             segments.drop(
@@ -1889,9 +2424,14 @@ class AnnotationManager:
                 ),
                 inplace=True,
             )
-            segments.to_csv(self.project.path / ANNOTATIONS / annotation_set / CONVERTED / annotation_filename,
-                            index=False,
-                            )
+            segments.to_csv(
+                self.project.path
+                / ANNOTATIONS
+                / annotation_set
+                / CONVERTED
+                / annotation_filename,
+                index=False,
+            )
 
         return annotations
 
@@ -1909,10 +2449,10 @@ class AnnotationManager:
         metadata: str = None,
         threads=-1,
     ) -> Self:
-        """Merge columns from ``left_set`` and ``right_set`` annotations, 
+        """Merge columns from ``left_set`` and ``right_set`` annotations,
         for all matching segments, into a new set of annotations named
         ``output_set`` that will be saved in the dataset. ``output_set``
-        must not already exist if full_set_merge is True. 
+        must not already exist if full_set_merge is True.
 
         :param left_set: Left set of annotations.
         :type left_set: str
@@ -1939,11 +2479,20 @@ class AnnotationManager:
         :return: AnnotationManager object updated after the merge
         :rtype: AnnotationManager
         """
-        existing_sets = self.annotations['set'].unique()
-        if full_set_merge: assert output_set not in existing_sets, "output_set <{}> already exists, remove the existing set or another name.".format(output_set)
-        assert left_set in existing_sets, "left_set <{}> was not found, check the spelling.".format(left_set)
-        assert right_set in existing_sets, "right_set <{}> was not found, check the spelling.".format(right_set)
-        assert metadata in [None, 'right','left'], "metadata parameter unrecognized"
+        existing_sets = self.annotations["set"].unique()
+        if full_set_merge:
+            assert (
+                output_set not in existing_sets
+            ), "output_set <{}> already exists, remove the existing set or another name.".format(
+                output_set
+            )
+        assert (
+            left_set in existing_sets
+        ), "left_set <{}> was not found, check the spelling.".format(left_set)
+        assert (
+            right_set in existing_sets
+        ), "right_set <{}> was not found, check the spelling.".format(right_set)
+        assert metadata in [None, "right", "left"], "metadata parameter unrecognized"
         assert left_set != right_set, "sets must differ"
         assert not (
             set(left_columns) & set(right_columns)
@@ -1973,7 +2522,9 @@ class AnnotationManager:
         annotations = annotations[annotations["error"].isnull()]
 
         if recording_filter:
-            annotations = annotations[annotations['recording_filename'].isin(recording_filter)]
+            annotations = annotations[
+                annotations["recording_filename"].isin(recording_filter)
+            ]
 
         intersection = AnnotationManager.intersection(
             annotations, sets=[left_set, right_set]
@@ -2009,7 +2560,12 @@ class AnnotationManager:
         pool = mp.Pool(processes=threads if threads > 0 else mp.cpu_count())
         annotations = pool.map(
             partial(
-                self.merge_annotations, left_columns, right_columns, columns, output_set, skip_existing=skip_existing
+                self.merge_annotations,
+                left_columns,
+                right_columns,
+                columns,
+                output_set,
+                skip_existing=skip_existing,
             ),
             input_annotations,
         )
@@ -2023,20 +2579,27 @@ class AnnotationManager:
         annotations.fillna({"raw_filename": "NA"}, inplace=True)
 
         # if annotations.csv can have duplicate entries with same converted filename and is normal, check this https://stackoverflow.com/a/45927402 and change the code
-        self.annotations = pd.concat([self.annotations, annotations], sort=False).drop_duplicates(
-            subset=['set','recording_filename','annotation_filename'], keep='last').reset_index(drop=True)
+        self.annotations = (
+            pd.concat([self.annotations, annotations], sort=False)
+            .drop_duplicates(
+                subset=["set", "recording_filename", "annotation_filename"], keep="last"
+            )
+            .reset_index(drop=True)
+        )
 
         # This block takes metadata in the left, right set or uses empty metadata for the merged set
         assert self.sets.index.is_unique, "Found duplicated set metadata"
-        if metadata == 'right':
+        if metadata == "right":
             new_set_meta = self.sets.loc[right_set].dropna().to_dict()
-        elif metadata == 'left':
+        elif metadata == "left":
             new_set_meta = self.sets.loc[left_set].dropna().to_dict()
         else:
             new_set_meta = {}
-        new_set_meta['date_annotation'] = datetime.datetime.now().strftime("%Y-%m-%d")
+        new_set_meta["date_annotation"] = datetime.datetime.now().strftime("%Y-%m-%d")
         # infer set content based on the column names that were merged
-        new_set_meta.update(AnnotationManager.infer_set_content_based_on_column_names(union))
+        new_set_meta.update(
+            AnnotationManager.infer_set_content_based_on_column_names(union)
+        )
 
         self.write()
         # if the set's metadata exists already, do not write new metadata
@@ -2044,7 +2607,9 @@ class AnnotationManager:
             try:
                 self._write_set_metadata(output_set, new_set_meta)
             except Exception as e:
-                logger_annotations.error(f"Could not write set metadata for {output_set}")
+                logger_annotations.error(
+                    f"Could not write set metadata for {output_set}"
+                )
         self._read_sets_metadata()
 
         return self
@@ -2054,7 +2619,7 @@ class AnnotationManager:
 
         :param annotations: dataframe of annotations, according to :ref:`format-annotations`
         :type annotations: pd.DataFrame
-        :return: dataframe of all the segments merged (as specified in :ref:`format-annotations-segments`), merged with ``annotations``. 
+        :return: dataframe of all the segments merged (as specified in :ref:`format-annotations-segments`), merged with ``annotations``.
         :rtype: pd.DataFrame
         """
         assert_dataframe("annotations", annotations)
@@ -2076,7 +2641,10 @@ class AnnotationManager:
         segments = []
         for index, _annotations in annotations.groupby(["set", "annotation_filename"]):
             s, annotation_filename = index
-            df = pd.read_csv(self.project.path / ANNOTATIONS / s / CONVERTED / annotation_filename, dtype_backend='numpy_nullable')
+            df = pd.read_csv(
+                self.project.path / ANNOTATIONS / s / CONVERTED / annotation_filename,
+                dtype_backend="numpy_nullable",
+            )
 
             for annotation in _annotations.to_dict(orient="records"):
                 segs = df.copy()
@@ -2096,9 +2664,15 @@ class AnnotationManager:
             pd.concat(segments)
             if segments
             else pd.DataFrame(
-                columns=list(set(
-                    [c.name for c in AnnotationManager.SEGMENTS_COLUMNS if c.required]
-                    + list(annotations.columns))
+                columns=list(
+                    set(
+                        [
+                            c.name
+                            for c in AnnotationManager.SEGMENTS_COLUMNS
+                            if c.required
+                        ]
+                        + list(annotations.columns)
+                    )
                 )
             )
         )
@@ -2117,7 +2691,12 @@ class AnnotationManager:
         assert_columns_presence(
             "annotations",
             annotations,
-            {"range_onset", "range_offset", "recording_filename", "set",},
+            {
+                "range_onset",
+                "range_offset",
+                "recording_filename",
+                "set",
+            },
         )
 
         annotations["duration"] = (
@@ -2148,10 +2727,10 @@ class AnnotationManager:
         missing_data: str = "ignore",
     ) -> pd.DataFrame:
         """Retrieve and clip annotations that cover specific portions of recordings (``ranges``).
-        
+
         The desired ranges are defined by an input dataframe with three columns: ``recording_filename``, ``range_onset``, and ``range_offset``.
         The function returns a dataframe of annotations under the same format as the index of annotations (:ref:`format-annotations`).
-       
+
         This output get can then be provided to :meth:`~ChildProject.annotations.AnnotationManager.get_segments`
         in order to retrieve segments of annotations that match the desired range.
 
@@ -2273,9 +2852,10 @@ class AnnotationManager:
 
         return pd.concat(stack) if len(stack) else pd.DataFrame()
 
-    def get_within_time_range(self,
+    def get_within_time_range(
+        self,
         annotations: pd.DataFrame,
-        interval : TimeInterval = None,
+        interval: TimeInterval = None,
         start_time: str = None,
         end_time: str = None,
     ) -> pd.DataFrame:
@@ -2297,7 +2877,9 @@ class AnnotationManager:
         If the input annotation exceeds 24 hours, one row per matching interval is returned. \
         :rtype: pd.DataFrame
         """
-        assert interval is not None or (start_time and end_time), "you must pass an interval or a start_time and end_time"
+        assert interval is not None or (
+            start_time and end_time
+        ), "you must pass an interval or a start_time and end_time"
 
         if interval is None:
             try:
@@ -2313,7 +2895,7 @@ class AnnotationManager:
                 raise ValueError(
                     f"invalid value for end_time ('{end_time}'); should have HH:MM format instead"
                 )
-            interval = TimeInterval(start_dt,end_dt)
+            interval = TimeInterval(start_dt, end_dt)
 
         assert_dataframe("annotations", annotations)
         assert_columns_presence(
@@ -2323,12 +2905,20 @@ class AnnotationManager:
         )
 
         def get_ms_since_midight(dt):
+            """Compute the number of milliseconds elapsed since midnight.
+
+            :param dt: date and time
+            :type dt: datetime.datetime
+            :return: milliseconds since midnight
+            :rtype: float
+            """
             return (dt - dt.replace(hour=0, minute=0, second=0)).total_seconds() * 1000
 
-        #assert end_dt > start_dt, "end_time must follow start_time"
+        # assert end_dt > start_dt, "end_time must follow start_time"
         # no reason to keep this condition, 23:00 to 03:00 is completely acceptable
 
-        if not isinstance(interval, TimeInterval): raise ValueError("interval must be a TimeInterval object")
+        if not isinstance(interval, TimeInterval):
+            raise ValueError("interval must be a TimeInterval object")
         start_ts = get_ms_since_midight(interval.start)
         end_ts = get_ms_since_midight(interval.stop)
 
@@ -2336,8 +2926,8 @@ class AnnotationManager:
             self.project.recordings[["recording_filename", "start_time"]], how="left"
         )
 
-        annotations['start_time'] = series_to_datetime(
-                annotations['start_time'], ChildProject.RECORDINGS_COLUMNS, 'start_time'
+        annotations["start_time"] = series_to_datetime(
+            annotations["start_time"], ChildProject.RECORDINGS_COLUMNS, "start_time"
         )
 
         # remove values with NaT start_time
@@ -2348,7 +2938,7 @@ class AnnotationManager:
             annotations["range_onset"], unit="ms"
         )
         annotations["range_onset_ts"] = (
-            annotations["range_onset_time"].apply(get_ms_since_midight).astype('int64')
+            annotations["range_onset_time"].apply(get_ms_since_midight).astype("int64")
         )
 
         annotations["range_offset_ts"] = (
@@ -2359,18 +2949,25 @@ class AnnotationManager:
 
         matches = []
         for annotation in annotations.to_dict(orient="records"):
-            #onsets = np.arange(start_ts, annotation["range_offset_ts"], 86400 * 1000)
-            #offsets = onsets + (end_ts - start_ts)
+            # onsets = np.arange(start_ts, annotation["range_offset_ts"], 86400 * 1000)
+            # offsets = onsets + (end_ts - start_ts)
 
             onsets = np.arange(start_ts, annotation["range_offset_ts"], 86400 * 1000)
             offsets = np.arange(end_ts, annotation["range_offset_ts"], 86400 * 1000)
-            #treat edge cases when the offset is after the end of annotation, onset before start etc
-            if len(onsets) > 0 and onsets[0] < annotation["range_onset_ts"] :
-                if len(offsets) > 0 and offsets[0] < annotation["range_onset_ts"]: onsets = onsets[1:]
-                else : onsets[0] = annotation["range_onset_ts"]
-            if len(offsets) > 0 and offsets[0] < annotation["range_onset_ts"] : offsets = offsets[1:]
-            if len(onsets) > 0 and len(offsets) > 0 and onsets[0] > offsets[0] : onsets = np.append(annotation["range_onset_ts"], onsets)
-            if (len(onsets) > 0 and len(offsets) > 0 and onsets[-1] > offsets[-1]) or len(onsets) > len(offsets) : offsets = np.append(offsets,annotation["range_offset_ts"])
+            # treat edge cases when the offset is after the end of annotation, onset before start etc
+            if len(onsets) > 0 and onsets[0] < annotation["range_onset_ts"]:
+                if len(offsets) > 0 and offsets[0] < annotation["range_onset_ts"]:
+                    onsets = onsets[1:]
+                else:
+                    onsets[0] = annotation["range_onset_ts"]
+            if len(offsets) > 0 and offsets[0] < annotation["range_onset_ts"]:
+                offsets = offsets[1:]
+            if len(onsets) > 0 and len(offsets) > 0 and onsets[0] > offsets[0]:
+                onsets = np.append(annotation["range_onset_ts"], onsets)
+            if (
+                len(onsets) > 0 and len(offsets) > 0 and onsets[-1] > offsets[-1]
+            ) or len(onsets) > len(offsets):
+                offsets = np.append(offsets, annotation["range_offset_ts"])
 
             xs = (Segment(onset, offset) for onset, offset in zip(onsets, offsets))
             ys = iter(
@@ -2400,7 +2997,9 @@ class AnnotationManager:
                 columns=["range_onset_ts", "range_offset_ts"]
             )
         else:
-            columns = list(set(annotations.columns) - {"range_onset_ts", "range_offset_ts"})
+            columns = list(
+                set(annotations.columns) - {"range_onset_ts", "range_offset_ts"}
+            )
             return pd.DataFrame(columns=columns)
 
     def get_segments_timestamps(
@@ -2453,12 +3052,17 @@ class AnnotationManager:
         )
 
         if ignore_date:
-            segments['start_time'] = series_to_datetime(
-                segments['start_time'], ChildProject.RECORDINGS_COLUMNS, 'start_time'
+            segments["start_time"] = series_to_datetime(
+                segments["start_time"], ChildProject.RECORDINGS_COLUMNS, "start_time"
             )
         else:
-            segments['start_time'] = series_to_datetime(
-                segments['start_time'], ChildProject.RECORDINGS_COLUMNS, 'start_time', date_series = segments['date_iso'], date_index_list = ChildProject.RECORDINGS_COLUMNS, date_column_name = 'date_iso'
+            segments["start_time"] = series_to_datetime(
+                segments["start_time"],
+                ChildProject.RECORDINGS_COLUMNS,
+                "start_time",
+                date_series=segments["date_iso"],
+                date_index_list=ChildProject.RECORDINGS_COLUMNS,
+                date_column_name="date_iso",
             )
 
         segments["onset_time"] = segments["start_time"] + pd.to_timedelta(
@@ -2479,6 +3083,8 @@ class AnnotationManager:
 
         :param annotations: dataframe of annotations, according to :ref:`format-annotations`
         :type annotations: pd.DataFrame
+        :param sets: sets to intersect, defaults to None (all the sets of annotations)
+        :type sets: list, optional
         :return: dataframe of annotations, according to :ref:`format-annotations`
         :rtype: pd.DataFrame
         """
@@ -2536,6 +3142,13 @@ class AnnotationManager:
         return pd.concat(stack) if len(stack) else pd.DataFrame()
 
     def set_from_path(self, path: str) -> str:
+        """Find the annotation set corresponding to a path inside the annotations folder.
+
+        :param path: path to the set, or to its raw or converted folder
+        :type path: str
+        :return: name of the set, or None if the path is not inside the annotations folder
+        :rtype: str
+        """
         path = Path(path)
         annotations_path = self.project.path / ANNOTATIONS
         try:
@@ -2574,8 +3187,12 @@ class AnnotationManager:
         start = int(start)
         stop = int(stop)
 
-        segments["segment_onset"] = segments["segment_onset"].clip(lower=start, upper=stop)
-        segments["segment_offset"] = segments["segment_offset"].clip(lower=start, upper=stop)
+        segments["segment_onset"] = segments["segment_onset"].clip(
+            lower=start, upper=stop
+        )
+        segments["segment_offset"] = segments["segment_offset"].clip(
+            lower=start, upper=stop
+        )
 
         segments = segments[segments["segment_offset"] > segments["segment_onset"]]
 
@@ -2597,6 +3214,6 @@ class AnnotationManager:
             if metadata_field.annotation_columns is not None:
                 for combination in metadata_field.annotation_columns:
                     if all([column in columns for column in combination]):
-                        meta_content[metadata_field.name] = 'Y'
+                        meta_content[metadata_field.name] = "Y"
                         break
         return meta_content

@@ -8,6 +8,7 @@ from .tables import assert_dataframe, assert_columns_presence
 from nltk.metrics import agreement
 from pyannote.core import Annotation, Segment
 
+
 def segments_to_annotation(segments: pd.DataFrame, column: str) -> Annotation:
     """Transform a dataframe of annotation segments into a pyannote.core.Annotation object
 
@@ -36,6 +37,21 @@ def segments_to_annotation(segments: pd.DataFrame, column: str) -> Annotation:
 def pyannote_metric(
     segments: pd.DataFrame, reference: str, hypothesis: str, metric, column: str
 ):
+    """Compute a pyannote metric between a reference and a hypothesis set.
+
+    :param segments: segments of both sets
+    :type segments: pd.DataFrame
+    :param reference: name of the reference set
+    :type reference: str
+    :param hypothesis: name of the hypothesis set
+    :type hypothesis: str
+    :param metric: pyannote metric to compute
+    :type metric: pyannote.metrics.base.BaseMetric
+    :param column: column holding the labels
+    :type column: str
+    :return: detailed metric components
+    :rtype: dict
+    """
     assert_dataframe("segments", segments)
     assert_columns_presence("segments", segments, {"set"})
 
@@ -55,7 +71,6 @@ def segments_to_grid(
     none=True,
     overlap=False,
 ) -> float:
-
     """Transform a dataframe of annotation segments into a 2d matrix
     representing the indicator function of each of the ``categories`` across
     time.
@@ -113,8 +128,12 @@ def segments_to_grid(
     units = int(np.ceil((range_offset - range_onset) / timescale))
 
     # align on the grid
-    segments_c.loc[:, "segment_onset"] = segments_c.loc[:, "segment_onset"] - range_onset
-    segments_c.loc[:, "segment_offset"] = segments_c.loc[:, "segment_offset"] - range_onset
+    segments_c.loc[:, "segment_onset"] = (
+        segments_c.loc[:, "segment_onset"] - range_onset
+    )
+    segments_c.loc[:, "segment_offset"] = (
+        segments_c.loc[:, "segment_offset"] - range_onset
+    )
 
     segments_c.loc[:, "onset_index"] = (
         segments_c.loc[:, "segment_onset"] // timescale
@@ -150,7 +169,7 @@ def segments_to_grid(
 
 def grid_to_vector(grid, categories) -> np.array:
     """Transform a grid of active classes into a vector of labels.
-    In case several classes are active at time i, the label is 
+    In case several classes are active at time i, the label is
     set to 'overlap'.
 
     See :func:`ChildProject.metrics.segments_to_grid` for a description of grids.
@@ -176,8 +195,6 @@ def conf_matrix(rows_grid, columns_grid) -> np.array:
     :type rows_grid: numpy.array
     :param columns_grid: the grid corresponding to the columns of the confusion matrix.
     :type columns_grid: numpy.array
-    :param categories: the labels corresponding to each class
-    :type categories: list of strings
     :return: a square numpy array of counts
     :rtype: numpy.array
     """
@@ -217,8 +234,8 @@ def gamma(
     beta: float = 1,
     precision_level: float = 0.05,
 ) -> float:
-    """Compute Mathet et al. gamma agreement on `segments`. 
-    
+    """Compute Mathet et al. gamma agreement on `segments`.
+
     The gamma measure evaluates the reliability of both the segmentation
     and the categorization simultaneously; a extensive description
     of the method and its parameters can be found in Mathet et al., 2015
@@ -263,4 +280,3 @@ def gamma(
     gamma_results = continuum.compute_gamma(dissim, precision_level=precision_level)
 
     return gamma_results.gamma
-

@@ -62,7 +62,7 @@ class AnonymizationPipeline(Pipeline):
         input_set: str,
         output_set: str,
         replacements_json_dict: str = "",
-        **kwargs
+        **kwargs,
     ):
         """Anonymize a set of its annotations (`input_set`) and saves it as `output_set`."""
 
@@ -82,7 +82,7 @@ class AnonymizationPipeline(Pipeline):
         if output_set_path.exists():
             raise Exception("destination {} already exists".format(output_set_path))
 
-        its_files = [f for f in input_set_path.rglob('*') if f.is_file()]
+        its_files = [f for f in input_set_path.rglob("*") if f.is_file()]
         for its in its_files:
             inFile = its
             outFile = output_set_path / its.relative_to(input_set_path)
@@ -111,7 +111,9 @@ class AnonymizationPipeline(Pipeline):
                                         else:
                                             line = re.sub(
                                                 r'{}="[a-zA-Z0-9_.:\-]*"'.format(name),
-                                                r'{}="{}"'.format(name, value[0]["replace_value"]),
+                                                r'{}="{}"'.format(
+                                                    name, value[0]["replace_value"]
+                                                ),
                                                 line,
                                             )
                                     else:
@@ -124,6 +126,11 @@ class AnonymizationPipeline(Pipeline):
 
     @staticmethod
     def setup_parser(parser):
+        """Add the arguments of the anonymization pipeline to a parser.
+
+        :param parser: parser of the command
+        :type parser: argparse.ArgumentParser
+        """
         parser.add_argument("path", help="project path")
         parser.add_argument("--input-set", help="input annotation set", required=True)
         parser.add_argument("--output-set", help="output annotation set", required=True)
