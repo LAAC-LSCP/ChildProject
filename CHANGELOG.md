@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- video is supported as a format with mp4 format. somefunctions are audio only, and should use converted versions
+
+### Modified
+
+- recording metadata now require a new field recording_type (accepts video or audio)
+
 ## [0.4.7]
 
 ### Modified
