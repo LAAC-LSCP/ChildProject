@@ -2164,7 +2164,7 @@ class AnnotationManager:
                 annotation_set=subset,
                 new_set=re.sub(
                     r"^{}/".format(re.escape(annotation_set)),
-                    os.path.join(new_set, ""),
+                    new_set + "/",
                     subset,
                 ),
                 recursive=recursive,
