@@ -11,7 +11,7 @@ dependencies = [
   "GitPython",
   "librosa>=0.11.0",
   "lxml",
-  "matplotlib<3.11",
+  "matplotlib",
   "nltk",
   "numpy>=1.17",
   "pandantic",

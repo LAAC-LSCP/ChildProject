@@ -20,7 +20,7 @@ from yaml import dump
 
 from functools import partial
 
-import matplotlib.pyplot as plt
+from matplotlib.figure import Figure
 from matplotlib.ticker import ScalarFormatter
 from numpy import log10
 
@@ -201,7 +201,7 @@ class ZooniversePipeline(Pipeline):
                 window_shape=SpectralAnalysisWindowShape.GAUSSIAN,
             )
 
-            fig = plt.figure(
+            fig = Figure(
                 figsize=(12, 6.75)
             )  # size of the image, we chose 1200x675 pixels for a better display on zooniverse
             gs = fig.add_gridspec(
@@ -322,7 +322,6 @@ class ZooniversePipeline(Pipeline):
                         )
                     else:
                         fig.savefig(png)
-                    plt.close(fig)
 
                 chunks.append(chunk)
 

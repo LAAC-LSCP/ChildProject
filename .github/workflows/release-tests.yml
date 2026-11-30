@@ -98,7 +98,7 @@ jobs:
       - name: build virtual environment
         uses: mamba-org/setup-micromamba@v2
         with:
-          environment-file: env_macos.yml
+          environment-file: env_windows.yml
           init-shell: >-
             cmd.exe
       - name: activate cli for env
