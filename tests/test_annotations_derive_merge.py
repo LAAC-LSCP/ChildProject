@@ -208,13 +208,14 @@ def test_derive_logs_when_set_metadata_cannot_be_written(am, monkeypatch, caplog
 
 
 def test_derive_acoustics_skips_video_recordings(am):
-    """AcousticDerivator declares MEDIA_TYPES=['audio']: video recordings must be skipped, not fail"""
+    """AcousticDerivator should fail on lines that are video"""
     segments = pd.read_csv(am.project.path / ANNOTATIONS / "vtc_present" / CONVERTED / "sound_0_4000.csv")
     import_static(am, segments, "vtc_present", recording_filename="video.mp4", range_offset=4000)
     imported, errors = am.derive_annotations("vtc_present", "acoustics", AcousticDerivator(profile=None, target_sr=4096),
                                              threads=1)
     assert sorted(imported["recording_filename"]) == ["sound.wav", "sound2.wav"]
     assert errors.shape[0] == 1
+    print(errors.iloc[0]['error'])
     assert "Could not load audio from" in errors.iloc[0]['error']
 
 
