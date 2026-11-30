@@ -242,7 +242,7 @@ def test_read_wav_stereo():
 
 
 def test_read_wav_on_video():
-    with pytest.raises((soundfile.LibsndfileError, AssertionError,)):
+    with pytest.raises(ValueError):
         y, sr, channels = read_wav(VIDEO, 0, 1)
 
 
