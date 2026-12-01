@@ -9,6 +9,7 @@ import pandas as pd
 import shutil
 import subprocess
 from typing import Union, List, Tuple, Optional
+
 if sys.version_info[0] == 3 and sys.version_info[1] >= 11:
     from typing import Self
 else:
@@ -30,6 +31,10 @@ pipelines = {}
 
 
 class AudioProcessor(ABC):
+    """Base class of the audio processors, converting recordings into a new profile."""
+
+    MEDIA_TYPES = None
+
     def __init__(
         self,
         project: ChildProject,
@@ -38,10 +43,25 @@ class AudioProcessor(ABC):
         threads: int = 1,
         recordings: Union[str, List[str], pd.DataFrame] = None,
     ):
+        """Prepare the processing of the recordings.
+
+        :param project: dataset to process
+        :type project: ChildProject
+        :param name: name of the output profile
+        :type name: str
+        :param input_profile: profile to process instead of the raw recordings, defaults to None
+        :type input_profile: str, optional
+        :param threads: number of threads to use (0 uses all cores), defaults to 1
+        :type threads: int, optional
+        :param recordings: recordings to process, defaults to None (all recordings)
+        :type recordings: Union[str, List[str], pd.DataFrame], optional
+        """
 
         self.project = project
         self.name = name
         self.threads = int(threads)
+        if self.threads == 0:
+            self.threads = mp.cpu_count()
         self.recordings = Pipeline.recordings_from_list(recordings)
 
         self.input_profile = input_profile
@@ -60,10 +80,15 @@ class AudioProcessor(ABC):
         self.converted = pd.DataFrame()
 
     def __init_subclass__(cls, **kwargs):
+        """Register the subclass as the processor of its subcommand."""
         super().__init_subclass__(**kwargs)
         pipelines[cls.SUBCOMMAND] = cls
 
     def output_directory(self) -> str:
+        """Return the folder of the output profile.
+
+        :rtype: str
+        """
         return os.path.join(
             self.project.path,
             CONVERTED_RECORDINGS,
@@ -71,6 +96,11 @@ class AudioProcessor(ABC):
         )
 
     def read_metadata(self) -> Optional[pd.DataFrame]:
+        """Read the recordings.csv of the output profile.
+
+        :return: metadata of the converted recordings, or None if it does not exist
+        :rtype: Optional[pd.DataFrame]
+        """
         path = os.path.join(self.output_directory(), "recordings.csv")
 
         if os.path.exists(path):
@@ -81,6 +111,11 @@ class AudioProcessor(ABC):
             return None
 
     def export_metadata(self) -> str:
+        """Write the metadata of the converted recordings in the recordings.csv of the output profile.
+
+        :return: path to the metadata file
+        :rtype: str
+        """
         path = os.path.join(self.output_directory(), "recordings.csv")
 
         self.converted.to_csv(path)
@@ -89,10 +124,36 @@ class AudioProcessor(ABC):
 
     @abstractmethod
     def process_recording(self, recording):
+        """Process a single recording.
+
+        :param recording: recordings index line
+        :type recording: pd.Series
+        """
         pass
 
     def process(self, parameters) -> Optional[Self]:
-        recordings = self.project.get_recordings_from_list(self.recordings)
+        """Process the recordings and export the metadata of the profile.
+
+        :param parameters: parameters of the processing, saved in the profile
+        :type parameters: list
+        :return: the processor
+        :rtype: Optional[Self]
+        """
+        recordings_list = self.project.get_recordings_from_list(self.recordings)
+
+        if self.MEDIA_TYPES is not None:
+            recordings = recordings_list[
+                recordings_list["recording_type"].isin(self.MEDIA_TYPES)
+            ]
+
+            if recordings_list.shape[0] > recordings.shape[0]:
+                logger_annotations.warning(
+                    f"{recordings_list.shape[0] - recordings.shape[0]} recording(s) were "
+                    f"skipped because they can't be processed by this pipeline as they do not match the type: "
+                    f"{self.MEDIA_TYPES}"
+                )
+        else:
+            recordings = recordings_list
 
         os.makedirs(name=self.output_directory(), exist_ok=True)
 
@@ -107,11 +168,11 @@ class AudioProcessor(ABC):
                     self.process_recording, recordings.to_dict("records")
                 )
 
-        previously_converted = self.read_metadata()
-        self.converted = pd.concat(self.converted)
-
         if not len(self.converted):
             return
+
+        previously_converted = self.read_metadata()
+        self.converted = pd.concat(self.converted)
 
         self.converted.set_index(
             ["original_filename", "converted_filename"], inplace=True
@@ -134,10 +195,17 @@ class AudioProcessor(ABC):
 
     @staticmethod
     def add_parser(parsers):
+        """Add the parser of the processor.
+
+        :param parsers: subparsers to add the parser to
+        :type parsers: argparse._SubParsersAction
+        """
         pass
 
 
 class BasicProcessor(AudioProcessor):
+    """Processor converting the recordings with ffmpeg to a given format, codec and sampling rate."""
+
     SUBCOMMAND = "basic"
 
     def __init__(
@@ -152,6 +220,27 @@ class BasicProcessor(AudioProcessor):
         skip_existing: bool = False,
         input_profile: str = None,
     ):
+        """Prepare the conversion of the recordings.
+
+        :param project: dataset to process
+        :type project: ChildProject
+        :param name: name of the output profile
+        :type name: str
+        :param format: output format (e.g. wav)
+        :type format: str
+        :param codec: output codec (e.g. pcm_s16le)
+        :type codec: str
+        :param sampling: output sampling rate
+        :type sampling: int
+        :param threads: number of threads to use (0 uses all cores), defaults to 1
+        :type threads: int, optional
+        :param recordings: recordings to process, defaults to None (all recordings)
+        :type recordings: Union[str, List[str], pd.DataFrame], optional
+        :param skip_existing: whether to skip the recordings already converted, defaults to False
+        :type skip_existing: bool, optional
+        :param input_profile: profile to process instead of the raw recordings, defaults to None
+        :type input_profile: str, optional
+        """
 
         super().__init__(
             project,
@@ -167,13 +256,24 @@ class BasicProcessor(AudioProcessor):
         self.skip_existing = bool(skip_existing)
 
     def process_recording(self, recording) -> pd.DataFrame:
+        """Convert a recording with ffmpeg.
+
+        :param recording: recordings index line
+        :type recording: pd.Series
+        :return: metadata of the conversion
+        :rtype: pd.DataFrame
+        """
         if recording["recording_filename"] == "NA":
             return pd.DataFrame()
 
-        original_file = str(self.project.get_recording_path(
-            recording["recording_filename"], self.input_profile
-        ))
-        converted_filename = os.path.splitext(recording["recording_filename"])[0] + "." + self.format
+        original_file = str(
+            self.project.get_recording_path(
+                recording["recording_filename"], self.input_profile
+            )
+        )
+        converted_filename = (
+            os.path.splitext(recording["recording_filename"])[0] + "." + self.format
+        )
 
         destination_file = os.path.join(
             self.output_directory(),
@@ -227,6 +327,13 @@ class BasicProcessor(AudioProcessor):
 
     @staticmethod
     def add_parser(subparsers, subcommand):
+        """Add the parser of the basic processor.
+
+        :param subparsers: subparsers to add the parser to
+        :type subparsers: argparse._SubParsersAction
+        :param subcommand: name of the subcommand
+        :type subcommand: str
+        """
         parser = subparsers.add_parser(subcommand, help="basic audio conversion")
         parser.add_argument("name", help="name of the export profile")
 
@@ -240,7 +347,7 @@ class BasicProcessor(AudioProcessor):
             required=True,
             type=int,
         )
-        
+
         parser.add_argument(
             "--skip-existing",
             dest="skip_existing",
@@ -257,7 +364,10 @@ class BasicProcessor(AudioProcessor):
 
 
 class VettingProcessor(AudioProcessor):
+    """Processor muting given segments of the recordings."""
+
     SUBCOMMAND = "vetting"
+    MEDIA_TYPES = ["audio"]
 
     def __init__(
         self,
@@ -268,6 +378,21 @@ class VettingProcessor(AudioProcessor):
         recordings: Union[str, List[str], pd.DataFrame] = None,
         input_profile: str = None,
     ):
+        """Prepare the vetting of the recordings.
+
+        :param project: dataset to process
+        :type project: ChildProject
+        :param name: name of the output profile
+        :type name: str
+        :param segments_path: path to the csv file of the segments to mute
+        :type segments_path: str
+        :param threads: number of threads to use (0 uses all cores), defaults to 1
+        :type threads: int, optional
+        :param recordings: recordings to process, defaults to None (all recordings)
+        :type recordings: Union[str, List[str], pd.DataFrame], optional
+        :param input_profile: profile to process instead of the raw recordings, defaults to None
+        :type input_profile: str, optional
+        """
 
         super().__init__(
             project,
@@ -279,6 +404,13 @@ class VettingProcessor(AudioProcessor):
         self.segments = pd.read_csv(segments_path)
 
     def process_recording(self, recording) -> pd.DataFrame:
+        """Mute the segments of a recording and write the result as a wav file.
+
+        :param recording: recordings index line
+        :type recording: pd.Series
+        :return: metadata of the conversion
+        :rtype: pd.DataFrame
+        """
         import librosa
         import soundfile
 
@@ -332,6 +464,13 @@ class VettingProcessor(AudioProcessor):
 
     @staticmethod
     def add_parser(subparsers, subcommand):
+        """Add the parser of the vetting processor.
+
+        :param subparsers: subparsers to add the parser to
+        :type subparsers: argparse._SubParsersAction
+        :param subcommand: name of the subcommand
+        :type subcommand: str
+        """
         parser = subparsers.add_parser(subcommand, help="vetting")
         parser.add_argument("name", help="name of the export profile")
 
@@ -349,7 +488,10 @@ class VettingProcessor(AudioProcessor):
 
 
 class ChannelMapper(AudioProcessor):
+    """Processor mixing the channels of the recordings with given weights."""
+
     SUBCOMMAND = "channel-mapping"
+    MEDIA_TYPES = ["audio"]
 
     def __init__(
         self,
@@ -360,6 +502,21 @@ class ChannelMapper(AudioProcessor):
         recordings: Union[str, List[str], pd.DataFrame] = None,
         input_profile: str = None,
     ):
+        """Prepare the channel mapping of the recordings.
+
+        :param project: dataset to process
+        :type project: ChildProject
+        :param name: name of the output profile
+        :type name: str
+        :param channels: comma separated weights of the input channels, for each output channel
+        :type channels: list
+        :param threads: number of threads to use (0 uses all cores), defaults to 1
+        :type threads: int, optional
+        :param recordings: recordings to process, defaults to None (all recordings)
+        :type recordings: Union[str, List[str], pd.DataFrame], optional
+        :param input_profile: profile to process instead of the raw recordings, defaults to None
+        :type input_profile: str, optional
+        """
 
         super().__init__(
             project,
@@ -374,6 +531,13 @@ class ChannelMapper(AudioProcessor):
         self.channels = np.array(self.channels)
 
     def process_recording(self, recording) -> pd.DataFrame:
+        """Mix the channels of a recording and write the result as a wav file.
+
+        :param recording: recordings index line
+        :type recording: pd.Series
+        :return: metadata of the conversion
+        :rtype: pd.DataFrame
+        """
         import librosa
         import soundfile
 
@@ -402,14 +566,20 @@ class ChannelMapper(AudioProcessor):
 
         signal, sr = librosa.load(original_file, sr=None, mono=False)
 
-        if self.channels.shape[1] != signal.shape[0]:
+        if len(signal.shape) < 2:
+            channel_count = 1
+            signal = (signal,)
+        else:
+            channel_count = signal.shape[0]
+
+        if self.channels.shape[1] != channel_count:
             logger_annotations.error(
-                "skipping '%s' due to channel mismatch (expected %d channels, got %d)", 
-                recording["recording_filename"], 
-                self.channels.shape[1], 
-                signal.shape[0],
-                )
-            
+                "skipping '%s' due to channel mismatch (expected %d channels, got %d)",
+                recording["recording_filename"],
+                self.channels.shape[1],
+                channel_count,
+            )
+
             return df.assign(success=False)
 
         output = np.matmul(self.channels, signal)
@@ -419,6 +589,13 @@ class ChannelMapper(AudioProcessor):
 
     @staticmethod
     def add_parser(subparsers, subcommand):
+        """Add the parser of the channel mapping processor.
+
+        :param subparsers: subparsers to add the parser to
+        :type subparsers: argparse._SubParsersAction
+        :param subcommand: name of the subcommand
+        :type subcommand: str
+        """
         parser = subparsers.add_parser(subcommand, help="channel mapping")
         parser.add_argument("name", help="name of the export profile")
 
@@ -435,7 +612,10 @@ class ChannelMapper(AudioProcessor):
             nargs="+",
         )
 
+
 class AudioStandard(AudioProcessor):
+    """Processor converting the recordings to the standard profile (16 kHz pcm_s16le wav)."""
+
     SUBCOMMAND = "standard"
 
     def __init__(
@@ -446,10 +626,23 @@ class AudioStandard(AudioProcessor):
         skip_existing: bool = False,
         input_profile: str = None,
     ):
+        """Prepare the standard conversion of the recordings.
+
+        :param project: dataset to process
+        :type project: ChildProject
+        :param threads: number of threads to use (0 uses all cores), defaults to 1
+        :type threads: int, optional
+        :param recordings: recordings to process, defaults to None (all recordings)
+        :type recordings: Union[str, List[str], pd.DataFrame], optional
+        :param skip_existing: whether to skip the recordings already converted, defaults to False
+        :type skip_existing: bool, optional
+        :param input_profile: profile to process instead of the raw recordings, defaults to None
+        :type input_profile: str, optional
+        """
 
         super().__init__(
             project,
-            name='standard',
+            name="standard",
             threads=threads,
             recordings=recordings,
             input_profile=input_profile,
@@ -461,13 +654,24 @@ class AudioStandard(AudioProcessor):
         self.skip_existing = bool(skip_existing)
 
     def process_recording(self, recording) -> pd.DataFrame:
+        """Convert a recording to the standard profile with ffmpeg.
+
+        :param recording: recordings index line
+        :type recording: pd.Series
+        :return: metadata of the conversion
+        :rtype: pd.DataFrame
+        """
         if recording["recording_filename"] == "NA":
             return pd.DataFrame()
 
-        original_file = str(self.project.get_recording_path(
-            recording["recording_filename"], self.input_profile
-        ))
-        converted_filename = os.path.splitext(recording["recording_filename"])[0] + "." + self.format
+        original_file = str(
+            self.project.get_recording_path(
+                recording["recording_filename"], self.input_profile
+            )
+        )
+        converted_filename = (
+            os.path.splitext(recording["recording_filename"])[0] + "." + self.format
+        )
 
         destination_file = os.path.join(
             self.output_directory(),
@@ -495,7 +699,7 @@ class AudioStandard(AudioProcessor):
             "-ar",
             str(self.sampling),
             "-af",
-            'pan=mono| c0=c0',
+            "pan=mono| c0=c0",
         ]
 
         args.append(destination_file)
@@ -515,17 +719,23 @@ class AudioStandard(AudioProcessor):
 
         if not success:
             logger_annotations.error(stderr)
-            df = df.assign(success='False', error=stderr)
+            df = df.assign(success="False", error=stderr)
             return df
         else:
-            df = df.assign(success='True')
+            df = df.assign(success="True")
             return df
-
 
     @staticmethod
     def add_parser(subparsers, subcommand):
+        """Add the parser of the standard processor.
+
+        :param subparsers: subparsers to add the parser to
+        :type subparsers: argparse._SubParsersAction
+        :param subcommand: name of the subcommand
+        :type subcommand: str
+        """
         parser = subparsers.add_parser(subcommand, help="standard audio conversion")
-        
+
         parser.add_argument(
             "--skip-existing",
             dest="skip_existing",
@@ -540,8 +750,12 @@ class AudioStandard(AudioProcessor):
             nargs="+",
         )
 
+
 class AudioProcessingPipeline(Pipeline):
+    """Pipeline running an audio processor on a dataset."""
+
     def __init__(self):
+        """Create the pipeline."""
         pass
 
     def run(
@@ -552,6 +766,19 @@ class AudioProcessingPipeline(Pipeline):
         func=None,
         **kwargs,
     ) -> Tuple[str, str]:
+        """Process the recordings of a dataset with the given processor.
+
+        :param path: path to the dataset
+        :type path: str
+        :param processor: name of the processor to use
+        :type processor: str
+        :param threads: number of threads to use (0 uses all cores), defaults to 1
+        :type threads: int, optional
+        :param func: unused, defaults to None
+        :param kwargs: arguments passed to the processor
+        :return: paths to the metadata of the profile and to the parameters file
+        :rtype: Tuple[str, str]
+        """
         parameters = locals()
         parameters = [
             {key: parameters[key]}
@@ -569,13 +796,11 @@ class AudioProcessingPipeline(Pipeline):
 
         proc = pipelines[processor](self.project, threads=threads, **kwargs)
         proc.process(f"parameters_{date}.yml")
-     
+
         logger_annotations.info(
-                "Exported audio to %s", 
-                proc.output_directory(), 
-                )
-            
-        
+            "Exported audio to %s",
+            proc.output_directory(),
+        )
 
         parameters_path = os.path.join(
             proc.output_directory(), f"parameters_{date}.yml"
@@ -588,18 +813,23 @@ class AudioProcessingPipeline(Pipeline):
             },
             open(parameters_path, "w+"),
         )
-        
+
         logger_annotations.info(
             "exported processor parameters to %s",
             parameters_path,
-            )   
-        
+        )
+
         return os.path.join(proc.output_directory(), "recordings.csv"), parameters_path
 
     @staticmethod
     def setup_parser(parser):
+        """Add the arguments of the audio processing pipeline to a parser.
+
+        :param parser: parser of the command
+        :type parser: argparse.ArgumentParser
+        """
         parser.add_argument("path", help="path to the dataset")
-        #parser.add_argument("name", help="name of the export profile")
+        # parser.add_argument("name", help="name of the export profile")
 
         subparsers = parser.add_subparsers(help="processor", dest="processor")
         for pipeline in pipelines:
