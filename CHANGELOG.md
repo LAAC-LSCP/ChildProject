@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.5.0]
+
 ### Added
 
 - video is supported as a format with mp4 format. somefunctions are audio only, and should use converted versions
