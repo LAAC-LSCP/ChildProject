@@ -510,6 +510,8 @@ class Metrics(ABC):
 
         self._size = self.metrics.shape[0]
 
+        self._size = self.metrics.shape[0]
+
         return self.metrics
 
 

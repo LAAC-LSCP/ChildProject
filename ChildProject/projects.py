@@ -487,6 +487,7 @@ class ChildProject:
 
     REC_COL_REF = {c.name: c for c in RECORDINGS_COLUMNS}
 
+
     def __init__(
         self,
         path: Union[Path, str],

@@ -593,9 +593,9 @@ class EafConverter(AnnotationConverter):
         :rtype: pd.DataFrame
         """
         import pympi
-
+        
         eaf = pympi.Elan.Eaf(filename)
-
+        
         segments = {}
         columns = {"segment_onset", "segment_offset", "speaker_id", "speaker_type"}
         for tier_name in eaf.tiers:
