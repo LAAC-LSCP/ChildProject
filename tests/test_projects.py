@@ -1,17 +1,23 @@
 import filecmp
 import logging
 import os
+import shutil
 from pathlib import Path
 
 import pandas as pd
 import pytest
 
+import ChildProject.projects as projects_module
+from ChildProject.annotations import AnnotationManager
 from ChildProject.projects import (
+    ANNOTATIONS_INDEX,
     CHILDREN_CSV,
     CONVERTED_RECORDINGS,
     METADATA_FOLDER,
     RAW_RECORDINGS,
     RECORDINGS_CSV,
+    SRC_PATH_COLUMN,
+    AnnexedFileError,
     ChildProject,
 )
 from ChildProject.tables import MissingColumnsException
@@ -709,3 +715,556 @@ def test_read_documentation_without_docs(project):
     doc = project.read_documentation()
     assert isinstance(doc, pd.DataFrame)
     assert doc.shape[0] == 0
+
+
+# ============================================================ index edition: helpers
+def annex(project, relative):
+    """replace a file of the dataset by a symlink to its content, as git-annex/datalad do for locked files"""
+    path = project.path / relative
+    target = project.path / ".git" / "annex" / "objects" / path.name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(path), str(target))
+    path.symlink_to(target)
+
+
+def on_disk(project, csv):
+    return read_csv(project.path / METADATA_FOLDER / csv)
+
+
+def new_child(**kwargs):
+    child = {"child_id": "3", "child_dob": "2019-05-05"}
+    child.update(kwargs)
+    return pd.DataFrame([child])
+
+
+def new_recording(src, **kwargs):
+    recording = {
+        SRC_PATH_COLUMN: src,
+        "child_id": "1",
+        "date_iso": "2020-05-01",
+        "start_time": "10:00",
+        "recording_type": "audio",
+        "recording_device_type": "usb",
+    }
+    recording.update(kwargs)
+    return pd.DataFrame([recording])
+
+
+@pytest.fixture
+def source(tmp_path, project):
+    """an audio file outside of the dataset, in incoming/loc1/RA5/rec.wav"""
+    src = tmp_path / "incoming" / "loc1" / "RA5" / "rec.wav"
+    src.parent.mkdir(parents=True)
+    shutil.copyfile(project.path / RAW_RECORDINGS / "sound.wav", src)
+    return src
+
+
+def fail(*args, **kwargs):
+    raise RuntimeError("simulated failure")
+
+
+# ============================================================ add_children
+def test_add_children_writes_index(project):
+    assert project.add_children(new_child()) is project
+    assert on_disk(project, CHILDREN_CSV)["child_id"].tolist() == ["1", "2", "3"]
+    assert "3" in project.children["child_id"].tolist()
+
+
+def test_add_children_fills_experiment(project):
+    project.add_children(new_child())
+    assert on_disk(project, CHILDREN_CSV).set_index("child_id").loc["3", "experiment"] == "test"
+
+
+def test_add_children_only_writes_public_metadata(project):
+    # child 1 has child_dob 2020-01-01 in the confidential metadata, 2018-01-01 in the public one
+    assert project.children.set_index("child_id").loc["1", "child_dob"] == "2020-01-01"
+    project.add_children(new_child())
+    children = on_disk(project, CHILDREN_CSV).set_index("child_id")
+    assert children.loc["1", "child_dob"] == "2018-01-01"
+    assert children.loc["1", "discard"] == "random text"
+    assert children.loc["2", "discard"] == "1"
+
+
+@pytest.mark.parametrize("child_id", ["1", "2"])
+def test_add_children_existing_child(project, child_id):
+    with pytest.raises(ValueError, match="already exist"):
+        project.add_children(new_child(child_id=child_id))
+
+
+def test_add_children_overwrite_keeps_line(project):
+    project.add_children(new_child(child_id="2", child_dob="2017-07-07"), overwrite=True)
+    children = on_disk(project, CHILDREN_CSV)
+    assert children["child_id"].tolist() == ["1", "2"]
+    assert children.set_index("child_id").loc["2", "child_dob"] == "2017-07-07"
+
+
+def test_add_children_warns_on_confidential_override(project, caplog):
+    with caplog.at_level(logging.WARNING, logger="ChildProject.projects"):
+        project.add_children(new_child(child_id="1", child_dob="2018-01-01"), overwrite=True)
+    assert "override" in caplog.text
+    assert "child_dob" in caplog.text
+
+
+def test_add_children_no_warning_without_confidential_values(project, caplog):
+    with caplog.at_level(logging.WARNING, logger="ChildProject.projects"):
+        project.add_children(new_child())
+    assert "override" not in caplog.text
+
+
+@pytest.mark.parametrize("child,match", [
+    (new_child(child_sex="x"), "child_sex"),
+    (new_child(experiment="other"), "experiment"),
+    (new_child(child_id="1", child_dob="2021-01-01"), "negative"),
+])
+def test_add_children_invalid_leaves_index_unchanged(project, child, match):
+    before = (project.path / METADATA_FOLDER / CHILDREN_CSV).read_bytes()
+    with pytest.raises(ValueError, match=match):
+        project.add_children(child, overwrite=True)
+    assert (project.path / METADATA_FOLDER / CHILDREN_CSV).read_bytes() == before
+
+
+def test_add_children_duplicates_in_input(project):
+    with pytest.raises(ValueError, match="several times"):
+        project.add_children(pd.concat([new_child(), new_child()]))
+
+
+def test_add_children_missing_required_column(project):
+    with pytest.raises(MissingColumnsException):
+        project.add_children(pd.DataFrame([{"child_id": "3"}]))
+
+
+def test_add_children_empty(project):
+    with pytest.raises(AssertionError):
+        project.add_children(pd.DataFrame(columns=["child_id", "child_dob"]))
+
+
+def test_add_children_refuses_annexed_index(project):
+    annex(project, METADATA_FOLDER / CHILDREN_CSV)
+    with pytest.raises(AnnexedFileError, match="unlock"):
+        project.add_children(new_child())
+
+
+def test_add_children_restores_index_on_failure(project, monkeypatch):
+    before = (project.path / METADATA_FOLDER / CHILDREN_CSV).read_bytes()
+    monkeypatch.setattr(projects_module, "_write_index", fail)
+    with pytest.raises(RuntimeError):
+        project.add_children(new_child())
+    assert (project.path / METADATA_FOLDER / CHILDREN_CSV).read_bytes() == before
+
+
+# ============================================================ remove_children
+def test_remove_children_discarded_child(project):
+    assert project.remove_children("2") is project
+    assert on_disk(project, CHILDREN_CSV)["child_id"].tolist() == ["1"]
+    assert project.discarded_children.shape[0] == 0
+
+
+def test_remove_children_with_recordings_needs_cascade(project):
+    with pytest.raises(ValueError, match="cascade"):
+        project.remove_children("1")
+    assert on_disk(project, CHILDREN_CSV)["child_id"].tolist() == ["1", "2"]
+
+
+def test_remove_children_cascade_needs_remove_annotations(project):
+    with pytest.raises(ValueError, match="remove_annotations"):
+        project.remove_children("1", cascade=True)
+    assert (project.path / RAW_RECORDINGS / "sound.wav").exists()
+    assert on_disk(project, RECORDINGS_CSV).shape[0] == 4
+
+
+def test_remove_children_cascade(project):
+    project.remove_children("1", cascade=True, remove_annotations=True)
+    assert on_disk(project, CHILDREN_CSV)["child_id"].tolist() == ["2"]
+    assert on_disk(project, RECORDINGS_CSV).shape[0] == 0
+    assert read_csv(project.path / ANNOTATIONS_INDEX).shape[0] == 0
+    for f in ["sound.wav", "sound2.wav", "video.mp4"]:
+        assert not (project.path / RAW_RECORDINGS / f).exists()
+    assert not (project.path / "annotations/vtc_present/converted/sound_0_4000.csv").exists()
+    assert (project.path / RAW_RECORDINGS / "unindexed.mp3").exists()
+
+
+def test_remove_children_cascade_warns_about_confidential_leftovers(project, caplog):
+    with caplog.at_level(logging.WARNING, logger="ChildProject.projects"):
+        project.remove_children("1", cascade=True, remove_annotations=True)
+    assert "0_test.csv still has lines for the removed children" in caplog.text
+    assert "0_confidential.csv still has lines for the removed recordings" in caplog.text
+
+
+def test_remove_children_discard_cascades_to_recordings(project):
+    project.remove_children("1", mode="discard")
+    assert on_disk(project, CHILDREN_CSV).set_index("child_id").loc["1", "discard"] == "1"
+    assert on_disk(project, RECORDINGS_CSV)["discard"].tolist() == ["1", "1", "1", "1"]
+    assert project.children.shape[0] == 0
+    assert project.recordings.shape[0] == 0
+    # annotations and files are kept
+    assert read_csv(project.path / ANNOTATIONS_INDEX).shape[0] == 2
+    assert (project.path / RAW_RECORDINGS / "sound.wav").exists()
+
+
+def test_remove_children_unknown(project):
+    with pytest.raises(ValueError, match="not found"):
+        project.remove_children(["2", "99"])
+    assert on_disk(project, CHILDREN_CSV)["child_id"].tolist() == ["1", "2"]
+
+
+def test_remove_children_invalid_mode(project):
+    with pytest.raises(ValueError, match="mode"):
+        project.remove_children("2", mode="delete")
+
+
+# ============================================================ add_recordings
+def test_add_recordings_copies_and_indexes(project, source):
+    assert project.add_recordings(new_recording(source), convert_standard=False) is project
+    assert filecmp.cmp(source, project.path / RAW_RECORDINGS / "rec.wav", shallow=False)
+    recordings = on_disk(project, RECORDINGS_CSV)
+    assert recordings["recording_filename"].tolist()[-1] == "rec.wav"
+    assert SRC_PATH_COLUMN not in recordings.columns
+    assert recordings.set_index("recording_filename").loc["rec.wav", "experiment"] == "test"
+    assert "rec.wav" in project.recordings["recording_filename"].tolist()
+
+
+@pytest.mark.parametrize("depth,name", [(0, "rec.wav"), (1, "RA5/rec.wav"), (2, "loc1/RA5/rec.wav")])
+def test_add_recordings_depth(project, source, depth, name):
+    project.add_recordings(new_recording(source), depth=depth, convert_standard=False)
+    assert (project.path / RAW_RECORDINGS / name).exists()
+    assert name in on_disk(project, RECORDINGS_CSV)["recording_filename"].tolist()
+
+
+@pytest.mark.parametrize("depth", [-1, 100])
+def test_add_recordings_invalid_depth(project, source, depth):
+    with pytest.raises(ValueError, match="depth|parent folder"):
+        project.add_recordings(new_recording(source), depth=depth, convert_standard=False)
+
+
+def test_add_recordings_given_recording_filename(project, source):
+    project.add_recordings(
+        new_recording(source, recording_filename="site/new.wav"), depth=2, convert_standard=False
+    )
+    assert (project.path / RAW_RECORDINGS / "site" / "new.wav").exists()
+    assert not (project.path / RAW_RECORDINGS / "loc1").exists()
+
+
+def test_add_recordings_existing_recording(project, source):
+    with pytest.raises(ValueError, match="already exist"):
+        project.add_recordings(new_recording(source, recording_filename="sound2.wav"), convert_standard=False)
+    assert filecmp.cmp(VALID_DATASET / RAW_RECORDINGS / "sound2.wav", project.path / RAW_RECORDINGS / "sound2.wav",
+                       shallow=False)
+
+
+def test_add_recordings_existing_unindexed_file(project, source):
+    with pytest.raises(FileExistsError):
+        project.add_recordings(new_recording(source, recording_filename="unindexed.mp3"), convert_standard=False)
+
+
+def test_add_recordings_overwrite(project, source):
+    names = on_disk(project, RECORDINGS_CSV)["recording_filename"].tolist()
+    project.add_recordings(
+        new_recording(source, recording_filename="video.mp4", recording_type="video"),
+        overwrite=True, convert_standard=False,
+    )
+    assert filecmp.cmp(source, project.path / RAW_RECORDINGS / "video.mp4", shallow=False)
+    recordings = on_disk(project, RECORDINGS_CSV)
+    assert recordings["recording_filename"].tolist() == names
+    assert recordings.set_index("recording_filename").loc["video.mp4", "date_iso"] == "2020-05-01"
+    assert not list((project.path / RAW_RECORDINGS).glob(".*childproject-backup"))
+
+
+def test_add_recordings_indexes_file_already_in_place(project):
+    src = project.path / RAW_RECORDINGS / "unindexed.mp3"
+    project.add_recordings(new_recording(src, recording_filename="unindexed.mp3"), convert_standard=False)
+    assert src.exists()
+    assert "unindexed.mp3" in on_disk(project, RECORDINGS_CSV)["recording_filename"].tolist()
+
+
+def test_add_recordings_unknown_child(project, source):
+    with pytest.raises(ValueError, match="cannot be found in the children table"):
+        project.add_recordings(new_recording(source, child_id="99"), convert_standard=False)
+    assert not (project.path / RAW_RECORDINGS / "rec.wav").exists()
+
+
+def test_add_recordings_missing_source(project, tmp_path):
+    with pytest.raises(FileNotFoundError):
+        project.add_recordings(new_recording(tmp_path / "nothing.wav"), convert_standard=False)
+
+
+def test_add_recordings_missing_source_column(project):
+    with pytest.raises(MissingColumnsException):
+        project.add_recordings(new_recording("x").drop(columns=[SRC_PATH_COLUMN]), convert_standard=False)
+
+
+def test_add_recordings_outside_raw_recordings(project, source):
+    with pytest.raises(ValueError, match="outside"):
+        project.add_recordings(new_recording(source, recording_filename="../escape.wav"), convert_standard=False)
+    assert not (project.path / "recordings" / "escape.wav").exists()
+
+
+def test_add_recordings_refuses_annexed_destination(project, source):
+    annex(project, RAW_RECORDINGS / "video.mp4")
+    with pytest.raises(AnnexedFileError, match="unlock"):
+        project.add_recordings(
+            new_recording(source, recording_filename="video.mp4", recording_type="video"),
+            overwrite=True, convert_standard=False,
+        )
+
+
+def test_add_recordings_failure_removes_copies(project, source, monkeypatch):
+    before = (project.path / METADATA_FOLDER / RECORDINGS_CSV).read_bytes()
+    monkeypatch.setattr(projects_module, "_write_index", fail)
+    with pytest.raises(RuntimeError):
+        project.add_recordings(new_recording(source), convert_standard=False)
+    assert not (project.path / RAW_RECORDINGS / "rec.wav").exists()
+    assert (project.path / METADATA_FOLDER / RECORDINGS_CSV).read_bytes() == before
+
+
+def test_add_recordings_failure_restores_overwritten_files(project, source, monkeypatch):
+    monkeypatch.setattr(projects_module, "_write_index", fail)
+    with pytest.raises(RuntimeError):
+        project.add_recordings(
+            new_recording(source, recording_filename="video.mp4", recording_type="video"),
+            overwrite=True, convert_standard=False,
+        )
+    assert filecmp.cmp(VALID_DATASET / RAW_RECORDINGS / "video.mp4", project.path / RAW_RECORDINGS / "video.mp4",
+                       shallow=False)
+    assert not list((project.path / RAW_RECORDINGS).glob(".*childproject-backup"))
+
+
+def test_add_recordings_warns_on_confidential_override(project, source, caplog):
+    with caplog.at_level(logging.WARNING, logger="ChildProject.projects"):
+        project.add_recordings(
+            new_recording(source, recording_filename="sound2.wav"), overwrite=True, convert_standard=False
+        )
+    assert "date_iso" in caplog.text
+    assert "override" in caplog.text
+
+
+@pytest.fixture
+def conversions(monkeypatch):
+    """replace the standard conversion pipeline, recording its calls and marking recordings as converted"""
+    from ChildProject.pipelines.processors import AudioProcessingPipeline
+
+    calls = []
+
+    def fake_run(self, path, processor, threads=1, func=None, **kwargs):
+        calls.append({"processor": processor, **kwargs})
+        ChildProject(path).write_profile("standard", pd.DataFrame({
+            "original_filename": kwargs["recordings"],
+            "converted_filename": [Path(r).with_suffix(".wav").as_posix() for r in kwargs["recordings"]],
+            "success": True,
+        }))
+
+    monkeypatch.setattr(AudioProcessingPipeline, "run", fake_run)
+    return calls
+
+
+def test_add_recordings_converts_to_standard(project, source, conversions, caplog):
+    with caplog.at_level(logging.WARNING, logger="ChildProject.projects"):
+        project.add_recordings(new_recording(source))
+    assert conversions == [{"processor": "standard", "recordings": ["rec.wav"]}]
+    assert "conversion" not in caplog.text
+
+
+def test_add_recordings_does_not_convert_discarded(project, source, conversions):
+    project.add_recordings(new_recording(source, discard="1"))
+    assert conversions == []
+
+
+def test_add_recordings_conversion_failure_only_warns(project, source, monkeypatch, caplog):
+    from ChildProject.pipelines.processors import AudioProcessingPipeline
+
+    monkeypatch.setattr(AudioProcessingPipeline, "run", fail)
+    with caplog.at_level(logging.WARNING, logger="ChildProject.projects"):
+        project.add_recordings(new_recording(source))
+    assert "standard conversion" in caplog.text
+    assert "rec.wav" in on_disk(project, RECORDINGS_CSV)["recording_filename"].tolist()
+
+
+def test_add_recordings_unsuccessful_conversion_warns(project, source, monkeypatch, caplog):
+    from ChildProject.pipelines.processors import AudioProcessingPipeline
+
+    def failed_run(self, path, processor, threads=1, func=None, **kwargs):
+        ChildProject(path).write_profile("standard", pd.DataFrame({
+            "original_filename": ["rec.wav"], "converted_filename": ["rec.wav"], "success": [False],
+        }))
+
+    monkeypatch.setattr(AudioProcessingPipeline, "run", failed_run)
+    with caplog.at_level(logging.WARNING, logger="ChildProject.projects"):
+        project.add_recordings(new_recording(source))
+    assert "the standard conversion failed for recordings ['rec.wav']" in caplog.text
+
+
+# ============================================================ remove_recordings
+def test_remove_recordings(project):
+    assert project.remove_recordings("video.mp4") is project
+    assert "video.mp4" not in on_disk(project, RECORDINGS_CSV)["recording_filename"].tolist()
+    assert not (project.path / RAW_RECORDINGS / "video.mp4").exists()
+    assert "video.mp4" not in project.recordings["recording_filename"].tolist()
+
+
+def test_remove_recordings_with_annotations_fails(project):
+    with pytest.raises(ValueError, match="remove_annotations"):
+        project.remove_recordings("sound.wav")
+    assert (project.path / RAW_RECORDINGS / "sound.wav").exists()
+    assert "sound.wav" in on_disk(project, RECORDINGS_CSV)["recording_filename"].tolist()
+
+
+def test_remove_recordings_with_annotations(project):
+    project.remove_recordings("sound.wav", remove_annotations=True)
+    assert read_csv(project.path / ANNOTATIONS_INDEX)["recording_filename"].tolist() == ["sound2.wav"]
+    assert not (project.path / "annotations/vtc_present/converted/sound_0_4000.csv").exists()
+    assert (project.path / "annotations/vtc_present/converted/sound2_0_4000.csv").exists()
+    assert not (project.path / RAW_RECORDINGS / "sound.wav").exists()
+
+
+@pytest.fixture
+def converted_video(project):
+    write_profile(project, "conv", [["video.mp4", "video.flac", True]])
+    converted = project.path / CONVERTED_RECORDINGS / "conv" / "video.flac"
+    converted.touch()
+    return converted
+
+
+def test_remove_recordings_with_converted_fails(project, converted_video):
+    with pytest.raises(ValueError, match="remove_converted"):
+        project.remove_recordings("video.mp4")
+    assert converted_video.exists()
+    assert (project.path / RAW_RECORDINGS / "video.mp4").exists()
+
+
+def test_remove_recordings_with_converted(project, converted_video):
+    project.remove_recordings("video.mp4", remove_converted=True)
+    assert project.read_profile("conv").shape[0] == 0
+    assert not converted_video.exists()
+
+
+def test_remove_recordings_discard(project):
+    project.remove_recordings("video.mp4", mode="discard")
+    assert on_disk(project, RECORDINGS_CSV).set_index("recording_filename").loc["video.mp4", "discard"] == "1"
+    assert (project.path / RAW_RECORDINGS / "video.mp4").exists()
+    assert "video.mp4" not in project.recordings["recording_filename"].tolist()
+    assert "video.mp4" in project.discarded_recordings["recording_filename"].tolist()
+
+
+def test_remove_recordings_discard_keeps_annotations(project):
+    project.remove_recordings("sound.wav", mode="discard")
+    assert read_csv(project.path / ANNOTATIONS_INDEX).shape[0] == 2
+
+
+def test_remove_recordings_already_discarded(project, caplog):
+    # sound3.wav is discarded and its file does not exist
+    with caplog.at_level(logging.WARNING, logger="ChildProject.projects"):
+        project.remove_recordings("sound3.wav")
+    assert "sound3.wav" not in on_disk(project, RECORDINGS_CSV)["recording_filename"].tolist()
+    assert "does not exist" in caplog.text
+
+
+def test_remove_recordings_unknown(project):
+    with pytest.raises(ValueError, match="not found"):
+        project.remove_recordings("nothing.wav")
+
+
+def test_remove_recordings_refuses_annexed_files(project):
+    before = (project.path / METADATA_FOLDER / RECORDINGS_CSV).read_bytes()
+    annex(project, RAW_RECORDINGS / "video.mp4")
+    with pytest.raises(AnnexedFileError, match="unlock"):
+        project.remove_recordings("video.mp4")
+    assert (project.path / METADATA_FOLDER / RECORDINGS_CSV).read_bytes() == before
+    assert (project.path / RAW_RECORDINGS / "video.mp4").is_symlink()
+
+
+def test_remove_recordings_refuses_annexed_annotations(project):
+    annex(project, "annotations/vtc_present/converted/sound_0_4000.csv")
+    with pytest.raises(AnnexedFileError):
+        project.remove_recordings("sound.wav", remove_annotations=True)
+    assert read_csv(project.path / ANNOTATIONS_INDEX).shape[0] == 2
+    assert (project.path / RAW_RECORDINGS / "sound.wav").exists()
+
+
+def test_remove_recordings_failed_deletion_carries_on(project, caplog):
+    (project.path / RAW_RECORDINGS / "video.mp4").unlink()
+    (project.path / RAW_RECORDINGS / "video.mp4").mkdir()  # a folder cannot be unlinked
+    with caplog.at_level(logging.ERROR, logger="ChildProject.projects"):
+        project.remove_recordings("video.mp4")
+    assert "could not be deleted" in caplog.text
+    assert "video.mp4" not in on_disk(project, RECORDINGS_CSV)["recording_filename"].tolist()
+
+
+def test_remove_recordings_restores_every_index_on_failure(project, monkeypatch):
+    annotations_before = (project.path / ANNOTATIONS_INDEX).read_bytes()
+    recordings_before = (project.path / METADATA_FOLDER / RECORDINGS_CSV).read_bytes()
+    # the annotations index is written first (by the AnnotationManager), then writing recordings.csv fails
+    monkeypatch.setattr(projects_module, "_write_index", fail)
+    with pytest.raises(RuntimeError):
+        project.remove_recordings("sound.wav", remove_annotations=True)
+    assert (project.path / ANNOTATIONS_INDEX).read_bytes() == annotations_before
+    assert (project.path / METADATA_FOLDER / RECORDINGS_CSV).read_bytes() == recordings_before
+    assert (project.path / "annotations/vtc_present/converted/sound_0_4000.csv").exists()
+    assert (project.path / RAW_RECORDINGS / "sound.wav").exists()
+
+
+def test_remove_recordings_updates_given_annotation_manager(project):
+    am = AnnotationManager(project)
+    project.remove_recordings("sound.wav", remove_annotations=True, am=am)
+    assert am.annotations["recording_filename"].tolist() == ["sound2.wav"]
+    assert read_csv(project.path / ANNOTATIONS_INDEX)["recording_filename"].tolist() == ["sound2.wav"]
+
+
+def test_remove_recordings_given_annotation_manager_is_read_from_disk(project):
+    am = AnnotationManager(project)
+    am.annotations = am.annotations.iloc[0:0]  # outdated in-memory copy
+    project.remove_recordings("sound.wav", remove_annotations=True, am=am)
+    assert am.annotations["recording_filename"].tolist() == ["sound2.wav"]
+
+
+def test_remove_recordings_given_annotation_manager_restored_on_failure(project, monkeypatch):
+    am = AnnotationManager(project)
+    monkeypatch.setattr(projects_module, "_write_index", fail)
+    with pytest.raises(RuntimeError):
+        project.remove_recordings("sound.wav", remove_annotations=True, am=am)
+    assert am.annotations.shape[0] == 2
+
+
+def test_remove_children_updates_given_annotation_manager(project):
+    am = AnnotationManager(project)
+    project.remove_children("1", cascade=True, remove_annotations=True, am=am)
+    assert am.annotations.shape[0] == 0
+
+
+def test_remove_recordings_annotation_manager_of_another_dataset(project):
+    other = AnnotationManager(ChildProject(VALID_DATASET))
+    with pytest.raises(ValueError, match="not of this dataset"):
+        project.remove_recordings("sound.wav", remove_annotations=True, am=other)
+    assert read_csv(project.path / ANNOTATIONS_INDEX).shape[0] == 2
+
+
+def test_remove_recordings_annotation_manager_wrong_type(project):
+    with pytest.raises(ValueError, match="must be an AnnotationManager"):
+        project.remove_recordings("video.mp4", am="not a manager")
+
+
+# ============================================================ remove_converted_recordings
+def test_remove_converted_recordings(project, converted_video):
+    write_profile(project, "other", [["video.mp4", "video.flac", True]])
+    project.remove_converted_recordings("video.mp4", profiles="conv")
+    assert project.read_profile("conv").shape[0] == 0
+    assert project.read_profile("other").shape[0] == 1
+    assert not converted_video.exists()
+    assert (project.path / RAW_RECORDINGS / "video.mp4").exists()
+
+
+def test_remove_converted_recordings_every_profile(project, converted_video):
+    write_profile(project, "other", [["video.mp4", "video.flac", True], ["sound.wav", "sound.flac", True]])
+    project.remove_converted_recordings(["video.mp4"])
+    assert project.read_profile("conv").shape[0] == 0
+    assert project.read_profile("other")["original_filename"].tolist() == ["sound.wav"]
+
+
+def test_remove_converted_recordings_unknown_profile(project):
+    with pytest.raises(ValueError, match="not found"):
+        project.remove_converted_recordings("video.mp4", profiles="nothing")
+
+
+def test_remove_converted_recordings_not_converted(project, converted_video, caplog):
+    with caplog.at_level(logging.WARNING, logger="ChildProject.projects"):
+        project.remove_converted_recordings("sound.wav")
+    assert "have no converted version" in caplog.text
+    assert project.read_profile("conv").shape[0] == 1

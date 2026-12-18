@@ -4,6 +4,7 @@ import datetime
 import filecmp
 import logging
 import os
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -12,7 +13,7 @@ import pytest
 import yaml
 
 from ChildProject.annotations import ANNOTATIONS, CONVERTED, METANNOTS, RAW, AnnotationManager
-from ChildProject.projects import METADATA_FOLDER, ChildProject
+from ChildProject.projects import METADATA_FOLDER, AnnexedFileError, ChildProject
 from ChildProject.tables import MissingColumnsException
 from ChildProject.utils import TimeInterval
 
@@ -943,3 +944,130 @@ def test_infer_set_content(columns, expected):
 ])
 def test_infer_set_content_alternative_combinations(columns, field):
     assert AnnotationManager.infer_set_content_based_on_column_names(columns) == {field: "Y"}
+
+
+# ============================================================ remove_annotations
+INDEX = METADATA_FOLDER / "annotations.csv"
+
+
+def test_remove_annotations_by_recording(am):
+    assert am.remove_annotations(recording_filenames="sound.wav") is am
+    assert am.annotations["recording_filename"].tolist() == ["sound2.wav"]
+    on_disk = pd.read_csv(am.project.path / INDEX)
+    assert on_disk["recording_filename"].tolist() == ["sound2.wav"]
+    assert not (am.project.path / ANNOTATIONS / "vtc_present" / CONVERTED / "sound_0_4000.csv").exists()
+    assert (am.project.path / ANNOTATIONS / "vtc_present" / CONVERTED / "sound2_0_4000.csv").exists()
+
+
+def test_remove_annotations_filters_combine(am):
+    am.remove_annotations(recording_filenames=["sound.wav", "sound2.wav"], sets="other_set")
+    assert am.annotations.shape[0] == 2
+
+
+def test_remove_annotations_by_set(am):
+    am.remove_annotations(sets=["vtc_present"])
+    assert am.annotations.shape[0] == 0
+    assert pd.read_csv(am.project.path / INDEX).shape[0] == 0
+
+
+def test_remove_annotations_needs_a_filter(am):
+    with pytest.raises(ValueError, match="at least one"):
+        am.remove_annotations()
+
+
+def test_remove_annotations_no_match_warns(am, caplog):
+    with caplog.at_level(logging.WARNING, logger="ChildProject.annotations"):
+        am.remove_annotations(recording_filenames="video.mp4")
+    assert "no annotation matched" in caplog.text
+
+
+def test_remove_annotations_refuses_annexed_files(am):
+    before = (am.project.path / INDEX).read_bytes()
+    converted = am.project.path / ANNOTATIONS / "vtc_present" / CONVERTED / "sound_0_4000.csv"
+    converted.unlink()
+    annexed_link(am.project, converted.relative_to(am.project.path))
+    with pytest.raises(AnnexedFileError, match="unlock"):
+        am.remove_annotations(recording_filenames="sound.wav")
+    assert (am.project.path / INDEX).read_bytes() == before
+    assert am.annotations.shape[0] == 2
+
+
+def test_remove_annotations_restores_index_on_failure(am, monkeypatch):
+    before = (am.project.path / INDEX).read_bytes()
+
+    def failing_write():
+        (am.project.path / INDEX).write_text("broken")
+        raise RuntimeError("simulated failure")
+
+    monkeypatch.setattr(am, "write", failing_write)
+    with pytest.raises(RuntimeError):
+        am.remove_annotations(recording_filenames="sound.wav")
+    assert (am.project.path / INDEX).read_bytes() == before
+    assert am.annotations.shape[0] == 2
+    assert (am.project.path / ANNOTATIONS / "vtc_present" / CONVERTED / "sound_0_4000.csv").exists()
+
+
+def test_remove_annotations_failed_deletion_carries_on(am, caplog):
+    converted = am.project.path / ANNOTATIONS / "vtc_present" / CONVERTED / "sound_0_4000.csv"
+    converted.unlink()
+    converted.mkdir()  # a folder cannot be unlinked
+    with caplog.at_level(logging.ERROR, logger="ChildProject.projects"):
+        am.remove_annotations(recording_filenames="sound.wav")
+    assert "could not be deleted" in caplog.text
+    assert am.annotations["recording_filename"].tolist() == ["sound2.wav"]
+
+
+# ============================================================ remove_raw_annotations
+@pytest.fixture
+def rttm_imported(am):
+    """index annotations of set vtc_rttm imported from its raw file example.rttm"""
+    path = am.project.path / ANNOTATIONS / "vtc_rttm" / CONVERTED
+    path.mkdir(parents=True)
+    rows = am.annotations.copy().assign(set="vtc_rttm")
+    for f in rows["annotation_filename"]:
+        shutil.copyfile(am.project.path / ANNOTATIONS / "vtc_present" / CONVERTED / f, path / f)
+    am.annotations = pd.concat([am.annotations, rows]).reset_index(drop=True)
+    am.write()
+    return am
+
+
+def test_remove_raw_annotations_not_imported(am):
+    assert am.remove_raw_annotations("example.rttm", "vtc_rttm") is am
+    assert not (am.project.path / ANNOTATIONS / "vtc_rttm" / RAW / "example.rttm").exists()
+
+
+def test_remove_raw_annotations_imported_fails(rttm_imported):
+    am = rttm_imported
+    with pytest.raises(ValueError, match="unimport"):
+        am.remove_raw_annotations("example.rttm", "vtc_rttm")
+    assert (am.project.path / ANNOTATIONS / "vtc_rttm" / RAW / "example.rttm").exists()
+    assert am.annotations.shape[0] == 4
+
+
+def test_remove_raw_annotations_unimport(rttm_imported):
+    am = rttm_imported
+    am.remove_raw_annotations("example.rttm", "vtc_rttm", unimport=True)
+    assert not (am.project.path / ANNOTATIONS / "vtc_rttm" / RAW / "example.rttm").exists()
+    assert not (am.project.path / ANNOTATIONS / "vtc_rttm" / CONVERTED / "sound_0_4000.csv").exists()
+    # only the annotations of the set of the raw file are unimported
+    assert am.annotations["set"].tolist() == ["vtc_present", "vtc_present"]
+    assert (am.project.path / ANNOTATIONS / "vtc_present" / CONVERTED / "sound_0_4000.csv").exists()
+
+
+def test_remove_raw_annotations_missing(am):
+    with pytest.raises(FileNotFoundError):
+        am.remove_raw_annotations(["example.rttm", "example2.rttm"], "vtc_rttm")
+    assert (am.project.path / ANNOTATIONS / "vtc_rttm" / RAW / "example.rttm").exists()
+
+
+@pytest.mark.parametrize("file", ["/sound.rttm", "../../../../sound.wav"])
+def test_remove_raw_annotations_outside_set(am, file):
+    with pytest.raises(AssertionError, match="outside"):
+        am.remove_raw_annotations(file, "vtc_rttm")
+
+
+def test_remove_raw_annotations_refuses_annexed(am):
+    annexed_link(am.project, "annotations/vtc_rttm/raw/link.rttm")
+    with pytest.raises(AnnexedFileError, match="unlock"):
+        am.remove_raw_annotations(["example.rttm", "link.rttm"], "vtc_rttm")
+    assert (am.project.path / ANNOTATIONS / "vtc_rttm" / RAW / "example.rttm").exists()
