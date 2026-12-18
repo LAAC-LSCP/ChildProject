@@ -1,6 +1,8 @@
 import sys
 import datetime
+from contextlib import contextmanager
 from functools import partial
+import io
 import logging
 import numpy as np
 import os
@@ -16,7 +18,7 @@ from pydantic import (
     ValidationError,
 )
 from pandantic import Pandantic, Optional as Poptional
-from typing import Union, List, Tuple, Optional, Annotated
+from typing import Union, List, Tuple, Optional, Annotated, Iterable, Dict
 
 if sys.version_info[0] == 3 and sys.version_info[1] >= 11:
     from typing import Self
@@ -46,10 +48,174 @@ METADATA_FOLDER = Path("metadata")
 CHILDREN_CSV = Path("children.csv")
 RECORDINGS_CSV = Path("recordings.csv")
 
+# index of annotations, managed by the AnnotationManager (annotations.py), read here only to check references
+ANNOTATIONS_INDEX = METADATA_FOLDER / "annotations.csv"
+# column of the dataframe given to ChildProject.add_recordings that holds the path to the file to add
+SRC_PATH_COLUMN = "src_path"
+INDEX_EDIT_MODES = ("remove", "discard")
+
 # Create a logger for the module (file)
 logger_project = logging.getLogger(__name__)
 # messages are propagated to the higher level logger (ChildProject), used in cmdline.py
 logger_project.propagate = True
+
+
+class AnnexedFileError(PermissionError):
+    """Raised when a file that must be modified or deleted is annexed (locked) content of the dataset."""
+
+
+def _to_list(values) -> List[str]:
+    """Turn a single value or a collection of values into a list of strings.
+
+    :param values: a value (str, int...), or a list, tuple, set, pd.Series or pd.Index of values
+    :return: the values as a list of strings
+    :rtype: List[str]
+    """
+    if values is None:
+        return []
+    if not isinstance(
+        values, (list, tuple, set, frozenset, pd.Series, pd.Index, np.ndarray)
+    ):
+        values = [values]
+    return [v.as_posix() if isinstance(v, Path) else str(v) for v in values]
+
+
+def _check_not_annexed(paths: Iterable[Path], action: str = "modified"):
+    """Stop before anything is changed if some of the files are annexed content (symlinks of git-annex/datalad).
+
+    :param paths: files that are going to be modified or deleted
+    :type paths: Iterable[Path]
+    :param action: what is going to happen to the files, used in the error message
+    :type action: str
+    :raises AnnexedFileError: if any of the files is a symlink
+    """
+    annexed = sorted({str(p) for p in paths if Path(p).is_symlink()})
+    if annexed:
+        raise AnnexedFileError(
+            f"the following files need to be {action} but are annexed (locked) content of the dataset: "
+            f"{annexed}. Unlock them first (e.g. `datalad unlock <file>`) and retry, nothing was changed."
+        )
+
+
+def _check_index_paths(paths: Iterable[Path]):
+    """Make sure the index files that are going to be written can be written.
+
+    :param paths: index files
+    :type paths: Iterable[Path]
+    :raises AnnexedFileError: if an index file is annexed content
+    :raises PermissionError: if an index file is not writable
+    """
+    paths = list(paths)
+    _check_not_annexed(paths, "written")
+    not_writable = [
+        str(p) for p in paths if Path(p).exists() and not os.access(p, os.W_OK)
+    ]
+    if not_writable:
+        raise PermissionError(
+            f"the following index files are not writable: {not_writable}, nothing was changed."
+        )
+
+
+@contextmanager
+def _rollback_indexes(paths: Iterable[Path]):
+    """Save the content of index files and restore it if anything fails inside the context.
+    Only index files are restored, files moved or deleted inside the context are not.
+
+    :param paths: index files that may be written inside the context
+    :type paths: Iterable[Path]
+    """
+    saved = {}
+    for p in paths:
+        p = Path(p)
+        if p not in saved:
+            saved[p] = p.read_bytes() if p.exists() else None
+    try:
+        yield
+    except BaseException:
+        for p, content in saved.items():
+            try:
+                if content is None:
+                    if p.exists():
+                        p.unlink()
+                else:
+                    p.write_bytes(content)
+            except Exception as e:
+                logger_project.error(
+                    "could not restore the index %s after a failure: %s", p, e
+                )
+        logger_project.error(
+            "the operation failed, the indexes %s were restored to their previous state",
+            [str(p) for p in saved],
+        )
+        raise
+
+
+def _delete_files(paths: Iterable[Path]) -> List[Path]:
+    """Delete files, reporting failures without stopping.
+
+    :param paths: files to delete
+    :type paths: Iterable[Path]
+    :return: files that could not be deleted
+    :rtype: List[Path]
+    """
+    failed = []
+    for p in paths:
+        p = Path(p)
+        try:
+            p.unlink()
+        except FileNotFoundError:
+            logger_project.warning("could not delete %s, it does not exist", p)
+        except OSError as e:
+            failed.append(p)
+            logger_project.error("could not delete %s: %s", p, e)
+    if failed:
+        logger_project.error(
+            "%d file(s) could not be deleted, the indexes were updated anyway: %s",
+            len(failed),
+            [str(p) for p in failed],
+        )
+    return failed
+
+
+def _write_index(df: pd.DataFrame, path: Path):
+    """Write an index dataframe whose index follows the lines of the csv file.
+
+    :param df: index to write
+    :type df: pd.DataFrame
+    :param path: csv file
+    :type path: Path
+    """
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    df.sort_index().to_csv(path, index=False)
+
+
+def _resolve_location(path: Path) -> Path:
+    """absolute path of the location itself: symlinks of the parent folders are resolved but not the last
+    component, so an annexed file (symlink into .git/annex) is still located where its link is"""
+    path = Path(os.path.normpath(Path(path).absolute()))
+    return path.parent.resolve() / path.name
+
+
+def _filename_from_source(src_path: Path, depth: int) -> str:
+    """Build the recording_filename of a file to add, keeping `depth` levels of parent folders of the source.
+
+    :param src_path: path to the file on the system
+    :type src_path: Path
+    :param depth: number of parent folders to keep (0 puts the recording at the root of the raw recordings)
+    :type depth: int
+    :return: recording_filename as a posix path
+    :rtype: str
+    """
+    if depth < 0:
+        raise ValueError(f"depth must be positive or 0, got {depth}")
+    src_path = Path(src_path)
+    folders = src_path.absolute().parts[1:-1]
+    if depth > len(folders):
+        raise ValueError(
+            f"cannot keep {depth} parent folder(s) of {src_path}, it only has {len(folders)}"
+        )
+    kept = folders[len(folders) - depth :] if depth else ()
+    return Path(*kept, src_path.name).as_posix()
 
 
 class ChildProject:
@@ -511,6 +677,8 @@ class ChildProject:
 
         self.children_metadata_origin = None
         self.recordings_metadata_origin = None
+        # whether the last read() accumulated the additional (confidential) metadata
+        self.accumulated = True
 
         self.converted_recordings_hashtable = {}
 
@@ -676,6 +844,7 @@ class ChildProject:
         )
         self.experiment = exp
         self.loaded = True
+        self.accumulated = accumulate
 
         return self
 
@@ -854,6 +1023,1001 @@ class ChildProject:
                 ] = new_recording_filename
                 self.write_profile(profile, index)
         return new_recording_filename
+
+    # ================================================================ index edition
+    # The functions below add or remove children and recordings from the indexes of the dataset.
+    # They only edit the public metadata (metadata/children.csv and metadata/recordings.csv), never the
+    # additional (confidential) metadata files of metadata/children and metadata/recordings.
+    # Every check is done before anything is changed. Index files are restored if writing fails, files are
+    # deleted only once every index is written and a failed deletion is reported without stopping.
+
+    def _table_spec(self, table: str) -> Tuple[Path, List[IndexColumn], Pandantic, str]:
+        """Return the csv file, the columns, the validator and the key column of a table.
+
+        :param table: 'children' or 'recordings'
+        :type table: str
+        :return: path, columns, validator and key column of the table
+        :rtype: Tuple[Path, List[IndexColumn], Pandantic, str]
+        """
+        if table == "children":
+            return (
+                self.path / METADATA_FOLDER / CHILDREN_CSV,
+                self.CHILDREN_COLUMNS,
+                ChildValidator,
+                "child_id",
+            )
+        if table == "recordings":
+            return (
+                self.path / METADATA_FOLDER / RECORDINGS_CSV,
+                self.RECORDINGS_COLUMNS,
+                RecordingValidator,
+                "recording_filename",
+            )
+        raise ValueError(f"unknown table {table}")
+
+    def _read_public_table(self, table: str) -> pd.DataFrame:
+        """Read the public csv of a table, without additional metadata and with the discarded lines.
+
+        :param table: 'children' or 'recordings'
+        :type table: str
+        :return: content of the csv file, indexed by line number
+        :rtype: pd.DataFrame
+        """
+        path, columns, _, _ = self._table_spec(table)
+        return IndexTable(
+            table, path, columns, enforce_dtypes=self.enforce_dtypes
+        ).read()
+
+    def _normalize_table(self, table: str, df: pd.DataFrame) -> pd.DataFrame:
+        """Round trip a dataframe through csv so that its values and types are the ones read from the written file.
+
+        :param table: 'children' or 'recordings'
+        :type table: str
+        :param df: content of the table
+        :type df: pd.DataFrame
+        :return: normalized content, with the same index
+        :rtype: pd.DataFrame
+        """
+        _, columns, _, _ = self._table_spec(table)
+        buffer = io.StringIO()
+        df.to_csv(buffer, index=False)
+        buffer.seek(0)
+        normalized = IndexTable(
+            table, buffer, columns, enforce_dtypes=self.enforce_dtypes
+        ).read()
+        normalized.index = df.index
+        return normalized
+
+    def _active_rows(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Keep the lines that are not discarded, as read() does (any value other than 1 is not discarded).
+
+        :param df: children or recordings table
+        :type df: pd.DataFrame
+        :return: lines that are not discarded, their discard value set to '0'
+        :rtype: pd.DataFrame
+        """
+        if not self.ignore_discarded or "discard" not in df.columns:
+            return df
+        flags = pd.to_numeric(df["discard"], errors="coerce").fillna(0)
+        return df[(flags != 1).values].assign(discard="0")
+
+    def _check_tables(
+        self, children: pd.DataFrame, recordings: pd.DataFrame
+    ) -> List[str]:
+        """Check that public children and recordings tables form a valid dataset.
+
+        :param children: children table, discarded lines included
+        :type children: pd.DataFrame
+        :param recordings: recordings table, discarded lines included
+        :type recordings: pd.DataFrame
+        :return: errors found
+        :rtype: List[str]
+        """
+        errors = []
+        for table, df in (("children", children), ("recordings", recordings)):
+            path, columns, validator, key = self._table_spec(table)
+            active = self._active_rows(df)
+            tmp_table = IndexTable(table, path, columns, validator=validator)
+            tmp_table.df = active
+            table_errors, _ = tmp_table.validate()
+            errors += table_errors
+
+            # unique values must also be unique with the discarded lines, that are kept in the csv file
+            duplicated = set(df.loc[df.duplicated(subset=[key], keep=False), key])
+            duplicated_active = set(
+                active.loc[active.duplicated(subset=[key], keep=False), key]
+            )
+            if duplicated - duplicated_active:
+                errors.append(
+                    f"{path}: values {sorted(duplicated - duplicated_active)} of column {key} appear multiple "
+                    f"times (discarded lines included), they must be unique"
+                )
+
+        active_children = self._active_rows(children)
+        active_recordings = self._active_rows(recordings)
+
+        experiments = set()
+        for df in (active_children, active_recordings):
+            if "experiment" in df.columns:
+                experiments |= set(df["experiment"].dropna())
+        if len(experiments) > 1:
+            errors.append(
+                f"Column <experiment> must be unique across the dataset, in both children.csv and recordings.csv ,"
+                f"{len(experiments)} different values were found: {experiments}"
+            )
+
+        if "child_id" in active_recordings.columns and "child_id" in active_children:
+            missing = active_recordings[
+                ~active_recordings["child_id"].isin(active_children["child_id"])
+            ]
+            if missing.shape[0]:
+                errors.append(
+                    "child_ids {} in recordings table on lines {} cannot be found in the children table.".format(
+                        list(missing["child_id"].unique()), list(missing.index)
+                    )
+                )
+
+            if (
+                "date_iso" in active_recordings.columns
+                and "child_dob" in active_children.columns
+                and active_recordings.shape[0]
+            ):
+                ages = self.compute_ages(
+                    recordings=active_recordings,
+                    children=active_children.drop_duplicates(
+                        ["child_id"], keep="first"
+                    ),
+                )
+                errors += [
+                    f"Age at recording is negative in recordings on line {index} ({age:.1f} months). Check "
+                    f"date_iso for that recording and child_dob for the corresponding child."
+                    for index, age in ages[ages < 0].items()
+                ]
+
+        return errors
+
+    @staticmethod
+    def _check_edit_mode(mode: str):
+        """Check the mode of a removal.
+
+        :param mode: 'remove' or 'discard'
+        :type mode: str
+        """
+        if mode not in INDEX_EDIT_MODES:
+            raise ValueError(f"mode must be one of {INDEX_EDIT_MODES}, got '{mode}'")
+
+    @staticmethod
+    def _dataset_experiment(
+        children: pd.DataFrame, recordings: pd.DataFrame
+    ) -> Optional[str]:
+        """Return the experiment of the dataset if there is exactly one in the tables.
+
+        :param children: children table
+        :type children: pd.DataFrame
+        :param recordings: recordings table
+        :type recordings: pd.DataFrame
+        :return: experiment, None if there is none or several
+        :rtype: Optional[str]
+        """
+        experiments = set()
+        for df in (children, recordings):
+            if "experiment" in df.columns:
+                experiments |= set(df["experiment"].dropna())
+        return experiments.pop() if len(experiments) == 1 else None
+
+    def _prepare_new_rows(
+        self,
+        table: str,
+        rows: pd.DataFrame,
+        children: pd.DataFrame,
+        recordings: pd.DataFrame,
+    ) -> pd.DataFrame:
+        """Check rows to add to a table, the experiment is filled with the one of the dataset when it is missing.
+
+        :param table: 'children' or 'recordings'
+        :type table: str
+        :param rows: rows to add
+        :type rows: pd.DataFrame
+        :param children: current children table
+        :type children: pd.DataFrame
+        :param recordings: current recordings table
+        :type recordings: pd.DataFrame
+        :return: rows ready to be merged in the table
+        :rtype: pd.DataFrame
+        """
+        _, columns, _, key = self._table_spec(table)
+        assert_dataframe(table, rows, not_empty=True)
+        rows = rows.copy()
+
+        experiment = self._dataset_experiment(children, recordings)
+        if experiment is not None:
+            if "experiment" not in rows.columns:
+                rows["experiment"] = experiment
+            else:
+                rows["experiment"] = rows["experiment"].where(
+                    rows["experiment"].notna(), experiment
+                )
+
+        assert_columns_presence(table, rows, {c.name for c in columns if c.required})
+
+        if rows[key].isna().any():
+            raise ValueError(f"some {table} to add have no {key}")
+        rows[key] = rows[key].astype(str)
+        duplicates = rows.loc[rows[key].duplicated(), key]
+        if len(duplicates):
+            raise ValueError(
+                f"{key} {sorted(set(duplicates))} appear several times in the {table} to add"
+            )
+        return rows
+
+    def _merge_rows(
+        self, table: str, public: pd.DataFrame, rows: pd.DataFrame, overwrite: bool
+    ) -> pd.DataFrame:
+        """Merge new rows into a table. Overwritten rows keep the line of the row they replace.
+
+        :param table: 'children' or 'recordings'
+        :type table: str
+        :param public: current table, discarded lines included
+        :type public: pd.DataFrame
+        :param rows: rows to add
+        :type rows: pd.DataFrame
+        :param overwrite: replace the rows that have the same key
+        :type overwrite: bool
+        :return: normalized merged table
+        :rtype: pd.DataFrame
+        """
+        _, _, _, key = self._table_spec(table)
+        existing = public[key].astype(str)
+        already = rows.loc[rows[key].isin(existing), key]
+        if len(already) and not overwrite:
+            raise ValueError(
+                f"{key} {sorted(already)} already exist in the {table} index (discarded lines included), "
+                f"use overwrite=True to replace them"
+            )
+
+        line_of = dict(zip(existing, public.index))
+        next_line = int(public.index.max()) + 1 if len(public) else 2
+        lines = []
+        for value in rows[key]:
+            if value in line_of:
+                lines.append(line_of[value])
+            else:
+                lines.append(next_line)
+                next_line += 1
+        rows = rows.set_axis(lines, axis=0)
+
+        combined = pd.concat([public[~existing.isin(rows[key])], rows])
+        return self._normalize_table(table, combined)
+
+    @staticmethod
+    def _set_discarded(df: pd.DataFrame, mask) -> pd.DataFrame:
+        """Set discard to 1 on some lines of a table.
+
+        :param df: children or recordings table
+        :type df: pd.DataFrame
+        :param mask: lines to discard
+        :return: updated table
+        :rtype: pd.DataFrame
+        """
+        df = df.copy()
+        if "discard" not in df.columns:
+            df["discard"] = pd.Series(pd.NA, index=df.index, dtype="string")
+        else:
+            df["discard"] = df["discard"].astype("string")
+        df.loc[mask, "discard"] = "1"
+        return df
+
+    def _confidential_values(
+        self, table: str, ids: Iterable[str], columns: Iterable[str] = None
+    ) -> Dict[Path, List[str]]:
+        """Find the additional (confidential) metadata files that have lines for some ids.
+
+        :param table: 'children' or 'recordings'
+        :type table: str
+        :param ids: values of the key column (child_id or recording_filename)
+        :type ids: Iterable[str]
+        :param columns: only report these columns, when they have values for the ids; defaults to None (any line)
+        :type columns: Iterable[str], optional
+        :return: for each file with lines for the ids, the columns concerned
+        :rtype: Dict[Path, List[str]]
+        """
+        _, _, _, key = self._table_spec(table)
+        md_path = self.path / METADATA_FOLDER / table
+        found = {}
+        if not md_path.exists():
+            return found
+        ids = set(_to_list(ids))
+        columns = None if columns is None else set(columns) - {key}
+        for f in sorted(md_path.rglob("*.csv")):
+            if not f.exists():
+                continue
+            try:
+                df = pd.read_csv(f, dtype=str)
+            except Exception as e:
+                logger_project.warning("could not read %s: %s", f, e)
+                continue
+            if key not in df.columns:
+                continue
+            lines = df[df[key].isin(ids)]
+            if not lines.shape[0]:
+                continue
+            if columns is None:
+                found[f] = [c for c in df.columns if c != key]
+            else:
+                overlap = [
+                    c for c in df.columns if c in columns and lines[c].notna().any()
+                ]
+                if overlap:
+                    found[f] = overlap
+        return found
+
+    def _warn_confidential_overrides(self, table: str, rows: pd.DataFrame):
+        """Warn when edited public values are overridden by additional (confidential) metadata.
+
+        :param table: 'children' or 'recordings'
+        :type table: str
+        :param rows: rows that were written
+        :type rows: pd.DataFrame
+        """
+        _, _, _, key = self._table_spec(table)
+        for f, cols in self._confidential_values(
+            table, rows[key], columns=rows.columns
+        ).items():
+            logger_project.warning(
+                "columns %s of the %s that were written also have values in %s, those values override the public "
+                "ones when the dataset is read with additional metadata (accumulate=True)",
+                cols,
+                table,
+                f,
+            )
+
+    def _warn_confidential_leftovers(self, table: str, ids: Iterable[str]):
+        """Warn when removed ids still have lines in additional (confidential) metadata files, which are not edited.
+
+        :param table: 'children' or 'recordings'
+        :type table: str
+        :param ids: removed values of the key column
+        :type ids: Iterable[str]
+        """
+        _, _, _, key = self._table_spec(table)
+        for f in self._confidential_values(table, ids):
+            logger_project.warning(
+                "%s still has lines for the removed %s, it is not edited by this function, remove them yourself",
+                f,
+                table,
+            )
+
+    def _annotations_of(self, recording_filenames: Iterable[str]) -> pd.DataFrame:
+        """Read the annotations index (without the AnnotationManager) to find annotations of some recordings.
+
+        :param recording_filenames: recordings
+        :type recording_filenames: Iterable[str]
+        :return: lines of the annotations index (set and recording_filename) referencing the recordings
+        :rtype: pd.DataFrame
+        """
+        empty = pd.DataFrame(columns=["set", "recording_filename"])
+        path = self.path / ANNOTATIONS_INDEX
+        if not path.exists():
+            return empty
+        try:
+            index = pd.read_csv(
+                path,
+                dtype=str,
+                usecols=lambda c: c in ("set", "recording_filename"),
+            )
+        except pd.errors.EmptyDataError:
+            return empty
+        if "recording_filename" not in index.columns:
+            return empty
+        return index[index["recording_filename"].isin(set(recording_filenames))]
+
+    def _check_annotation_manager(self, am):
+        """Check that an AnnotationManager given to a removal manages the annotations of this dataset.
+
+        :param am: AnnotationManager, or None
+        :type am: AnnotationManager, optional
+        """
+        if am is None:
+            return
+        # local import, annotations.py imports this module
+        from .annotations import AnnotationManager
+
+        if not isinstance(am, AnnotationManager):
+            raise ValueError(f"am must be an AnnotationManager, got {type(am)}")
+        if Path(am.project.path).resolve() != self.path.resolve():
+            raise ValueError(
+                f"am manages the annotations of {am.project.path}, not of this dataset ({self.path})"
+            )
+
+    def _refresh(self):
+        """Read the dataset again after its indexes were changed, if it was loaded."""
+        self.converted_recordings_hashtable = {}
+        if self.loaded:
+            self.read(accumulate=self.accumulated)
+
+    def _commit_index_changes(
+        self,
+        children: pd.DataFrame = None,
+        recordings: pd.DataFrame = None,
+        profiles: Dict[str, pd.DataFrame] = None,
+        annotations: tuple = None,
+        files_to_delete: Iterable[Path] = (),
+        validate: bool = True,
+    ) -> List[Path]:
+        """Write new versions of indexes, restoring all of them if anything fails, then delete files.
+
+        :param children: new children table, None to keep it unchanged
+        :type children: pd.DataFrame, optional
+        :param recordings: new recordings table, None to keep it unchanged
+        :type recordings: pd.DataFrame, optional
+        :param profiles: new indexes of conversion profiles, by profile name
+        :type profiles: Dict[str, pd.DataFrame], optional
+        :param annotations: (AnnotationManager, new annotations index), None to keep it unchanged
+        :type annotations: tuple, optional
+        :param files_to_delete: files deleted once every index is written
+        :type files_to_delete: Iterable[Path]
+        :param validate: check that children and recordings tables form a valid dataset first
+        :type validate: bool
+        :return: files that could not be deleted
+        :rtype: List[Path]
+        """
+        profiles = profiles or {}
+        files_to_delete = list(files_to_delete)
+
+        index_paths = []
+        if annotations is not None:
+            index_paths.append(self.path / ANNOTATIONS_INDEX)
+        for profile in profiles:
+            index_paths.append(
+                self.path / CONVERTED_RECORDINGS / profile / RECORDINGS_CSV
+            )
+        if recordings is not None:
+            index_paths.append(self.path / METADATA_FOLDER / RECORDINGS_CSV)
+        if children is not None:
+            index_paths.append(self.path / METADATA_FOLDER / CHILDREN_CSV)
+
+        _check_index_paths(index_paths)
+        _check_not_annexed(files_to_delete, "deleted")
+
+        if validate:
+            errors = self._check_tables(
+                (
+                    children
+                    if children is not None
+                    else self._read_public_table("children")
+                ),
+                (
+                    recordings
+                    if recordings is not None
+                    else self._read_public_table("recordings")
+                ),
+            )
+            if errors:
+                raise ValueError(
+                    "the changes would make the dataset invalid, nothing was changed:\n"
+                    + "\n".join(errors)
+                )
+
+        previous_annotations = (
+            annotations[0].annotations if annotations is not None else None
+        )
+        try:
+            with _rollback_indexes(index_paths):
+                if annotations is not None:
+                    am, kept = annotations
+                    am.annotations = kept
+                    am.write()
+                for profile, index in profiles.items():
+                    _write_index(
+                        index,
+                        self.path / CONVERTED_RECORDINGS / profile / RECORDINGS_CSV,
+                    )
+                if recordings is not None:
+                    _write_index(
+                        recordings, self.path / METADATA_FOLDER / RECORDINGS_CSV
+                    )
+                if children is not None:
+                    _write_index(children, self.path / METADATA_FOLDER / CHILDREN_CSV)
+        except BaseException:
+            if annotations is not None:
+                annotations[0].annotations = previous_annotations
+            raise
+
+        failed = _delete_files(files_to_delete)
+        if annotations is not None:
+            annotations[0]._read_sets_metadata()
+        self._refresh()
+        return failed
+
+    def _plan_recordings_removal(
+        self,
+        recording_filenames: Iterable[str],
+        recordings: pd.DataFrame,
+        remove_annotations: bool,
+        remove_converted: bool,
+        am=None,
+    ) -> dict:
+        """Prepare the removal of recordings and of what references them, without changing anything.
+
+        :param recording_filenames: recordings to remove
+        :type recording_filenames: Iterable[str]
+        :param recordings: current recordings table, discarded lines included
+        :type recordings: pd.DataFrame
+        :param remove_annotations: unimport the annotations of the recordings, otherwise fail if there are any
+        :type remove_annotations: bool
+        :param remove_converted: remove the converted recordings, otherwise fail if there are any
+        :type remove_converted: bool
+        :param am: AnnotationManager used to unimport the annotations, a new one is created if None
+        :type am: AnnotationManager, optional
+        :return: arguments for _commit_index_changes
+        :rtype: dict
+        """
+        names = set(recording_filenames)
+        plan = {
+            "recordings": recordings[~recordings["recording_filename"].isin(names)],
+            "profiles": {},
+            "annotations": None,
+            "files_to_delete": [],
+        }
+        errors = []
+
+        linked = self._annotations_of(names)
+        if linked.shape[0]:
+            if not remove_annotations:
+                errors.append(
+                    f"{linked.shape[0]} annotation(s) of sets {sorted(set(linked['set']))} reference these "
+                    f"recordings, use remove_annotations=True to unimport them along with the recordings"
+                )
+            else:
+                if am is None:
+                    # local import, annotations.py imports this module
+                    from .annotations import AnnotationManager
+
+                    am = AnnotationManager(self)
+                else:
+                    # plan from the index on disk, not from a possibly outdated in-memory copy
+                    am.read()
+                kept, _, files = am._plan_annotations_removal(
+                    recording_filenames=names
+                )
+                plan["annotations"] = (am, kept)
+                plan["files_to_delete"] += files
+
+        for profile in self._get_profiles():
+            index = self.read_profile(profile)
+            converted = index[index["original_filename"].isin(names)]
+            if not converted.shape[0]:
+                continue
+            if not remove_converted:
+                errors.append(
+                    f"profile {profile} has converted versions of recordings "
+                    f"{sorted(set(converted['original_filename']))}, use remove_converted=True to remove them "
+                    f"along with the recordings"
+                )
+                continue
+            plan["profiles"][profile] = index[~index["original_filename"].isin(names)]
+            plan["files_to_delete"] += [
+                self.path / CONVERTED_RECORDINGS / profile / f
+                for f in converted["converted_filename"].dropna()
+            ]
+
+        if errors:
+            raise ValueError(
+                "cannot remove the recordings, nothing was changed:\n"
+                + "\n".join(errors)
+            )
+
+        plan["files_to_delete"] += [
+            self.path / RAW_RECORDINGS / name for name in sorted(names)
+        ]
+        return plan
+
+    def add_children(self, children: pd.DataFrame, overwrite: bool = False) -> Self:
+        """Add children to the index of the dataset (metadata/children.csv).
+        The new children are validated, and the dataset with them must validate, before anything is written.
+        If the column experiment is missing or empty, it is filled with the experiment of the dataset.
+        Only the public metadata is edited, a warning is given if the confidential metadata overrides the values
+        written.
+
+        :param children: children to add, one per row
+        :type children: pd.DataFrame
+        :param overwrite: replace the children that already exist (discarded ones included) with the same child_id. The whole line is replaced, columns not given become empty. defaults to False
+        :type overwrite: bool, optional
+        :return: ChildProject changed object
+        :rtype: ChildProject
+        """
+        public_children = self._read_public_table("children")
+        public_recordings = self._read_public_table("recordings")
+        rows = self._prepare_new_rows(
+            "children", children, public_children, public_recordings
+        )
+        updated = self._merge_rows("children", public_children, rows, overwrite)
+        self._commit_index_changes(children=updated)
+        self._warn_confidential_overrides("children", rows)
+        return self
+
+    def remove_children(
+        self,
+        child_ids,
+        mode: str = "remove",
+        cascade: bool = False,
+        remove_annotations: bool = False,
+        remove_converted: bool = False,
+        am=None,
+    ) -> Self:
+        """Remove or discard children from the index of the dataset (metadata/children.csv).
+
+        With mode='discard', the children and all their recordings get discard=1, annotations and files are kept.
+        With mode='remove', the children lines are deleted (discarded children can be removed as well). If
+        recordings (discarded ones included) still belong to the children, this fails unless cascade=True, in which
+        case the recordings are removed as with remove_recordings.
+
+        :param child_ids: child_id(s) to remove
+        :type child_ids: str | List[str]
+        :param mode: 'remove' to delete the lines, 'discard' to set discard=1, defaults to 'remove'
+        :type mode: str, optional
+        :param cascade: remove the recordings of the children as well (mode='remove'), defaults to False
+        :type cascade: bool, optional
+        :param remove_annotations: when cascading, unimport the annotations of the removed recordings, defaults to False
+        :type remove_annotations: bool, optional
+        :param remove_converted: when cascading, remove the converted versions of the removed recordings, defaults to False
+        :type remove_converted: bool, optional
+        :param am: when cascading with remove_annotations, AnnotationManager of this dataset to unimport the annotations with, so that it stays up to date (it is read again from disk first). A new one is created if None, any other AnnotationManager already open is then outdated. defaults to None
+        :type am: AnnotationManager, optional
+        :return: ChildProject changed object
+        :rtype: ChildProject
+        """
+        self._check_edit_mode(mode)
+        self._check_annotation_manager(am)
+        ids = _to_list(child_ids)
+        children = self._read_public_table("children")
+        recordings = self._read_public_table("recordings")
+
+        unknown = sorted(set(ids) - set(children["child_id"].astype(str)))
+        if unknown:
+            raise ValueError(
+                f"child_id {unknown} not found in {METADATA_FOLDER / CHILDREN_CSV}"
+            )
+        selected = children["child_id"].astype(str).isin(ids)
+        linked = recordings[recordings["child_id"].astype(str).isin(ids)]
+
+        if mode == "discard":
+            if remove_annotations or remove_converted:
+                logger_project.warning(
+                    "remove_annotations and remove_converted are ignored when discarding, "
+                    "annotations and converted recordings are kept"
+                )
+            updated_recordings = None
+            if linked.shape[0]:
+                logger_project.info(
+                    "discarding the recordings %s of the discarded children",
+                    sorted(linked["recording_filename"]),
+                )
+                updated_recordings = self._normalize_table(
+                    "recordings",
+                    self._set_discarded(recordings, recordings.index.isin(linked.index)),
+                )
+            self._commit_index_changes(
+                children=self._normalize_table(
+                    "children", self._set_discarded(children, selected)
+                ),
+                recordings=updated_recordings,
+            )
+            return self
+
+        plan = {}
+        if linked.shape[0]:
+            if not cascade:
+                raise ValueError(
+                    f"recordings {sorted(linked['recording_filename'])} still belong to children {ids}, "
+                    f"use cascade=True to remove them as well, nothing was changed"
+                )
+            plan = self._plan_recordings_removal(
+                linked["recording_filename"].astype(str).tolist(),
+                recordings,
+                remove_annotations,
+                remove_converted,
+                am=am,
+            )
+
+        self._commit_index_changes(children=children[~selected], **plan)
+        self._warn_confidential_leftovers("children", ids)
+        if linked.shape[0]:
+            self._warn_confidential_leftovers(
+                "recordings", linked["recording_filename"].astype(str)
+            )
+        return self
+
+    def add_recordings(
+        self,
+        recordings: pd.DataFrame,
+        depth: int = 0,
+        overwrite: bool = False,
+        convert_standard: bool = True,
+        threads: int = 1,
+    ) -> Self:
+        """Add recordings to the dataset: copy their files in the raw recordings and index them
+        (metadata/recordings.csv).
+
+        The dataframe has one recording per row, with a column 'src_path' (path to the file to add on the system,
+        not written in the index) and the metadata of the recording. Its recording_filename (path inside the raw
+        recordings, possibly with subfolders) is used if given, otherwise it is built from the name of the source file,
+        keeping `depth` levels of its parent folders. A source file already at its destination is indexed without
+        being copied. If the column experiment is missing or empty, it is filled with the experiment of the dataset.
+
+        Everything is checked before anything changes. If writing the index fails, the copied files are deleted and
+        the overwritten ones restored. The standard conversion is then run on the new recordings that are not
+        discarded; if it fails, a warning is given and the recordings stay added.
+
+        :param recordings: recordings to add, with a 'src_path' column
+        :type recordings: pd.DataFrame
+        :param depth: number of parent folders of the source file kept in recording_filename when it is not given, 0 puts the recording at the root of the raw recordings, defaults to 0
+        :type depth: int, optional
+        :param overwrite: replace recordings (discarded ones included) and files that already exist, defaults to False
+        :type overwrite: bool, optional
+        :param convert_standard: convert the new recordings to the standard profile, defaults to True
+        :type convert_standard: bool, optional
+        :param threads: number of threads used by the standard conversion, defaults to 1
+        :type threads: int, optional
+        :return: ChildProject changed object
+        :rtype: ChildProject
+        """
+        assert_dataframe("recordings", recordings, not_empty=True)
+        assert_columns_presence("recordings", recordings, {SRC_PATH_COLUMN})
+        rows = recordings.copy()
+
+        if rows[SRC_PATH_COLUMN].isna().any():
+            raise ValueError(f"some recordings to add have no {SRC_PATH_COLUMN}")
+        sources = [Path(p) for p in rows[SRC_PATH_COLUMN]]
+        missing = [str(s) for s in sources if not s.is_file()]
+        if missing:
+            raise FileNotFoundError(f"source files {missing} do not exist")
+
+        if "recording_filename" not in rows.columns:
+            rows["recording_filename"] = pd.NA
+        rows["recording_filename"] = [
+            _filename_from_source(src, depth) if pd.isna(name) else Path(name).as_posix()
+            for src, name in zip(sources, rows["recording_filename"])
+        ]
+        rows = rows.drop(columns=[SRC_PATH_COLUMN])
+
+        public_children = self._read_public_table("children")
+        public_recordings = self._read_public_table("recordings")
+        rows = self._prepare_new_rows(
+            "recordings", rows, public_children, public_recordings
+        )
+
+        raw = self.path / RAW_RECORDINGS
+        names = rows["recording_filename"].tolist()
+        destinations = [raw / name for name in names]
+        outside = [
+            name
+            for name, dst in zip(names, destinations)
+            if Path(name).is_absolute()
+            or raw.resolve() not in _resolve_location(dst).parents
+        ]
+        if outside:
+            raise ValueError(
+                f"recording_filename {outside} would be outside of {RAW_RECORDINGS}"
+            )
+        in_place = [
+            src.resolve() == dst.resolve() for src, dst in zip(sources, destinations)
+        ]
+        _check_not_annexed(
+            [d for d, p in zip(destinations, in_place) if not p], "overwritten"
+        )
+
+        indexed = set(public_recordings["recording_filename"].astype(str))
+        if not overwrite:
+            existing = [
+                str(dst)
+                for name, dst, p in zip(names, destinations, in_place)
+                if not p and dst.exists() and name not in indexed
+            ]
+            if existing:
+                raise FileExistsError(
+                    f"files {existing} already exist in the dataset, use overwrite=True to replace them"
+                )
+
+        updated = self._merge_rows("recordings", public_recordings, rows, overwrite)
+        errors = self._check_tables(public_children, updated)
+        if errors:
+            raise ValueError(
+                "the recordings would make the dataset invalid, nothing was changed:\n"
+                + "\n".join(errors)
+            )
+        index_path = self.path / METADATA_FOLDER / RECORDINGS_CSV
+        _check_index_paths([index_path])
+
+        backups = {}
+        copied = []
+        try:
+            with _rollback_indexes([index_path]):
+                for src, name, dst, p in zip(sources, names, destinations, in_place):
+                    if p:
+                        continue
+                    if dst.exists():
+                        backup = dst.with_name(f".{dst.name}.childproject-backup")
+                        os.replace(dst, backup)
+                        backups[dst] = backup
+                    copied.append(dst)
+                    self.add_project_file(src, name, "recording")
+                _write_index(updated, index_path)
+        except BaseException:
+            for dst in copied:
+                try:
+                    if dst.exists():
+                        dst.unlink()
+                except OSError as e:
+                    logger_project.error("could not delete the copied file %s: %s", dst, e)
+            for dst, backup in backups.items():
+                try:
+                    os.replace(backup, dst)
+                except OSError as e:
+                    logger_project.error(
+                        "could not restore %s from %s: %s", dst, backup, e
+                    )
+            raise
+
+        _delete_files(backups.values())
+        self._refresh()
+        self._warn_confidential_overrides("recordings", rows)
+
+        if convert_standard:
+            to_convert = self._active_rows(rows)["recording_filename"].tolist()
+            if to_convert:
+                self._convert_to_standard(to_convert, threads)
+        return self
+
+    def _convert_to_standard(self, recording_filenames: List[str], threads: int = 1):
+        """Run the standard conversion on some recordings, warning on failure without stopping.
+
+        :param recording_filenames: recordings to convert
+        :type recording_filenames: List[str]
+        :param threads: number of threads, defaults to 1
+        :type threads: int, optional
+        """
+        try:
+            # local import, the pipelines import this module
+            from .pipelines.processors import AudioProcessingPipeline
+
+            AudioProcessingPipeline().run(
+                str(self.path),
+                "standard",  # processor AudioStandard, which writes the STANDARD_PROFILE
+                threads=threads,
+                recordings=recording_filenames,
+            )
+        except Exception as e:
+            logger_project.warning(
+                "the standard conversion of the added recordings failed (%s), the recordings were added anyway, "
+                "convert them with the 'standard' audio processor",
+                e,
+            )
+            return
+        finally:
+            self.converted_recordings_hashtable = {}
+
+        try:
+            index = self.read_profile(STANDARD_PROFILE.as_posix())
+        except FileNotFoundError:
+            index = pd.DataFrame(columns=["original_filename", "success"])
+        converted = set(
+            index.loc[index["success"] == True, "original_filename"].astype(str)
+        )
+        failed = sorted(set(recording_filenames) - converted)
+        if failed:
+            logger_project.warning(
+                "the standard conversion failed for recordings %s, they were added anyway, "
+                "convert them with the 'standard' audio processor",
+                failed,
+            )
+
+    def remove_recordings(
+        self,
+        recording_filenames,
+        mode: str = "remove",
+        remove_annotations: bool = False,
+        remove_converted: bool = False,
+        am=None,
+    ) -> Self:
+        """Remove or discard recordings from the dataset.
+
+        With mode='discard', the recordings get discard=1, annotations and files are kept.
+        With mode='remove', the lines are deleted from metadata/recordings.csv (discarded recordings can be removed
+        as well) and the raw files deleted. This fails if annotations or converted recordings still reference the
+        recordings, unless remove_annotations / remove_converted are True, in which case they are removed as well.
+        Annexed (locked) files stop the process before anything changes, they must be unlocked first.
+
+        :param recording_filenames: recording_filename(s) to remove
+        :type recording_filenames: str | List[str]
+        :param mode: 'remove' to delete the recordings, 'discard' to set discard=1, defaults to 'remove'
+        :type mode: str, optional
+        :param remove_annotations: unimport the annotations of the recordings (index lines and converted files, raw annotation files are kept), defaults to False
+        :type remove_annotations: bool, optional
+        :param remove_converted: remove the converted versions of the recordings in every profile, defaults to False
+        :type remove_converted: bool, optional
+        :param am: with remove_annotations, AnnotationManager of this dataset to unimport the annotations with, so that it stays up to date (it is read again from disk first). A new one is created if None, any other AnnotationManager already open is then outdated. defaults to None
+        :type am: AnnotationManager, optional
+        :return: ChildProject changed object
+        :rtype: ChildProject
+        """
+        self._check_edit_mode(mode)
+        self._check_annotation_manager(am)
+        names = _to_list(recording_filenames)
+        recordings = self._read_public_table("recordings")
+
+        unknown = sorted(set(names) - set(recordings["recording_filename"].astype(str)))
+        if unknown:
+            raise ValueError(
+                f"recording_filename {unknown} not found in {METADATA_FOLDER / RECORDINGS_CSV}"
+            )
+
+        if mode == "discard":
+            if remove_annotations or remove_converted:
+                logger_project.warning(
+                    "remove_annotations and remove_converted are ignored when discarding, "
+                    "annotations and converted recordings are kept"
+                )
+            self._commit_index_changes(
+                recordings=self._normalize_table(
+                    "recordings",
+                    self._set_discarded(
+                        recordings,
+                        recordings["recording_filename"].astype(str).isin(names),
+                    ),
+                )
+            )
+            return self
+
+        plan = self._plan_recordings_removal(
+            names, recordings, remove_annotations, remove_converted, am=am
+        )
+        self._commit_index_changes(**plan)
+        self._warn_confidential_leftovers("recordings", names)
+        return self
+
+    def remove_converted_recordings(self, recording_filenames, profiles=None) -> Self:
+        """Remove the converted versions of recordings: lines of the profile indexes and converted files.
+        Raw recordings and their index are not changed.
+
+        :param recording_filenames: original recording_filename(s) whose converted versions are removed
+        :type recording_filenames: str | List[str]
+        :param profiles: profile(s) to remove them from, defaults to None (every profile)
+        :type profiles: str | List[str], optional
+        :return: ChildProject changed object
+        :rtype: ChildProject
+        """
+        names = set(_to_list(recording_filenames))
+        available = self._get_profiles()
+        profiles = available if profiles is None else _to_list(profiles)
+        unknown = sorted(set(profiles) - set(available))
+        if unknown:
+            raise ValueError(f"profiles {unknown} not found in the dataset")
+
+        indexes, files, found = {}, [], set()
+        for profile in profiles:
+            index = self.read_profile(profile)
+            converted = index[index["original_filename"].isin(names)]
+            if not converted.shape[0]:
+                continue
+            found |= set(converted["original_filename"].astype(str))
+            indexes[profile] = index[~index["original_filename"].isin(names)]
+            files += [
+                self.path / CONVERTED_RECORDINGS / profile / f
+                for f in converted["converted_filename"].dropna()
+            ]
+
+        if names - found:
+            logger_project.warning(
+                "recordings %s have no converted version in profiles %s",
+                sorted(names - found),
+                profiles,
+            )
+        if indexes:
+            self._commit_index_changes(
+                profiles=indexes, files_to_delete=files, validate=False
+            )
+        return self
 
     def dict_summary(self) -> dict:
         """Summarize the dataset (recordings, children, ages, languages) in a dictionary.

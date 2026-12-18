@@ -32,7 +32,17 @@ from pandantic import Pandantic, Optional as Poptional
 
 from . import __version__
 from .pipelines.derivations import DERIVATIONS, Derivator, RuntimeDerivator
-from .projects import ChildProject, METADATA_FOLDER, EXTRA
+from .projects import (
+    ChildProject,
+    METADATA_FOLDER,
+    EXTRA,
+    _to_list,
+    _check_not_annexed,
+    _check_index_paths,
+    _rollback_indexes,
+    _delete_files,
+    _resolve_location,
+)
 from .converters import *
 from .tables import IndexTable, IndexColumn, assert_dataframe, assert_columns_presence
 from .utils import (
@@ -1045,6 +1055,159 @@ class AnnotationManager:
 
         destination.unlink()
 
+        return self
+
+    def _plan_annotations_removal(
+        self,
+        recording_filenames=None,
+        sets=None,
+        raw_filenames=None,
+    ) -> Tuple[pd.DataFrame, pd.DataFrame, List[Path]]:
+        """Select annotations to unimport, without changing anything. Annotations matching every given filter are
+        selected. Merged and derived annotations are selected like any other, they just have no raw file.
+
+        :param recording_filenames: recording(s) the annotations belong to, defaults to None (any)
+        :type recording_filenames: str | List[str], optional
+        :param sets: set(s) the annotations belong to, defaults to None (any)
+        :type sets: str | List[str], optional
+        :param raw_filenames: raw file(s) the annotations were imported from, defaults to None (any)
+        :type raw_filenames: str | List[str], optional
+        :return: annotations index kept, annotations removed, converted files to delete
+        :rtype: Tuple[pd.DataFrame, pd.DataFrame, List[Path]]
+        """
+        if recording_filenames is None and sets is None and raw_filenames is None:
+            raise ValueError(
+                "give at least one of recording_filenames, sets or raw_filenames, use remove_set to remove whole sets"
+            )
+        mask = pd.Series(True, index=self.annotations.index)
+        if recording_filenames is not None:
+            mask &= (
+                self.annotations["recording_filename"]
+                .astype(str)
+                .isin(_to_list(recording_filenames))
+            )
+        if sets is not None:
+            mask &= self.annotations["set"].astype(str).isin(_to_list(sets))
+        if raw_filenames is not None:
+            mask &= (
+                self.annotations["raw_filename"]
+                .astype(str)
+                .isin(_to_list(raw_filenames))
+            )
+
+        removed = self.annotations[mask]
+        kept = self.annotations[~mask].reset_index(drop=True)
+        files = [
+            self.project.path
+            / ANNOTATIONS
+            / annotation["set"]
+            / CONVERTED
+            / str(annotation["annotation_filename"])
+            for annotation in removed.to_dict(orient="records")
+            if not pd.isna(annotation["annotation_filename"])
+        ]
+        return kept, removed, files
+
+    def _unimport(self, kept: pd.DataFrame, removed: pd.DataFrame, files: List[Path]):
+        """Write the annotations index without the removed annotations, restoring it if writing fails, then
+        delete their converted files (failures are reported without stopping).
+
+        :param kept: annotations index to write
+        :type kept: pd.DataFrame
+        :param removed: annotations removed
+        :type removed: pd.DataFrame
+        :param files: converted files to delete
+        :type files: List[Path]
+        """
+        index_path = self.project.path / METADATA_FOLDER / ANNOTATIONS_CSV
+        _check_index_paths([index_path])
+        _check_not_annexed(files, "deleted")
+
+        previous = self.annotations
+        try:
+            with _rollback_indexes([index_path]):
+                self.annotations = kept
+                self.write()
+        except BaseException:
+            self.annotations = previous
+            raise
+
+        _delete_files(files)
+        self._read_sets_metadata()
+        for warning in self._check_for_outdated_merged_sets(
+            sets=set(removed["set"].astype(str))
+        ):
+            logger_annotations.warning("warning: %s", warning)
+
+    def remove_annotations(self, recording_filenames=None, sets=None) -> Self:
+        """Unimport some annotations: remove their lines from the index and delete their converted files.
+        Annotations matching every given filter are removed (e.g. recording_filenames only removes the annotations
+        of those recordings in every set). Raw annotation files are kept. Annexed (locked) converted files stop the
+        process before anything changes, they must be unlocked first. Use remove_set to remove whole sets.
+
+        :param recording_filenames: recording(s) whose annotations are removed, defaults to None (any)
+        :type recording_filenames: str | List[str], optional
+        :param sets: set(s) whose annotations are removed, defaults to None (any)
+        :type sets: str | List[str], optional
+        :return: the AnnotationManager
+        :rtype: Self
+        """
+        kept, removed, files = self._plan_annotations_removal(
+            recording_filenames=recording_filenames, sets=sets
+        )
+        if not removed.shape[0]:
+            logger_annotations.warning("no annotation matched, nothing was removed")
+            return self
+        self._unimport(kept, removed, files)
+        return self
+
+    def remove_raw_annotations(self, files, set: str, unimport: bool = False) -> Self:
+        """Delete raw annotation files of a set. This fails if annotations imported from these files are still in
+        the index, unless unimport=True, in which case they are unimported first (index lines and converted files).
+        Annexed (locked) files stop the process before anything changes, they must be unlocked first.
+
+        :param files: raw file(s), relative to annotations/<set>/raw, as posix paths (i.e. subfolder/file)
+        :type files: str | List[str]
+        :param set: set the raw files belong to
+        :type set: str
+        :param unimport: unimport the annotations imported from these files, defaults to False
+        :type unimport: bool, optional
+        :return: the AnnotationManager
+        :rtype: Self
+        """
+        files = _to_list(files)
+        raw_folder = self.project.path / ANNOTATIONS / set / RAW
+        paths = []
+        for file in files:
+            path = raw_folder / file
+            assert (
+                not Path(file).is_absolute()
+                and raw_folder.resolve() in _resolve_location(path).parents
+            ), f"target file {path} is outside the raw annotation set, aborting"
+            paths.append(path)
+        missing = [str(p) for p in paths if not os.path.lexists(p)]
+        if missing:
+            raise FileNotFoundError(f"raw annotation files {missing} do not exist")
+
+        kept, removed, converted = self._plan_annotations_removal(
+            sets=[set], raw_filenames=files
+        )
+        if removed.shape[0] and not unimport:
+            raise ValueError(
+                f"{removed.shape[0]} annotation(s) of set {set} were imported from {sorted(removed['raw_filename'].unique())}, "
+                f"use unimport=True to unimport them along with the raw files, nothing was changed"
+            )
+        _check_not_annexed(paths + converted, "deleted")
+
+        if removed.shape[0]:
+            self._unimport(kept, removed, converted)
+        for file in files:
+            try:
+                self.remove_annotation_file(file, set)
+            except OSError as e:
+                logger_annotations.error(
+                    "could not delete %s: %s", raw_folder / file, e
+                )
         return self
 
     def rename_recording_filename(
