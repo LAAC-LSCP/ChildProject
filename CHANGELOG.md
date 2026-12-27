@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Acoustic derivation now keeps all seven feature columns for annotation files with only a header.
+
 ## [0.5.0]
 
 ### Added

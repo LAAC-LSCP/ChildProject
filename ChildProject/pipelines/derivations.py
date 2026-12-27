@@ -204,6 +204,18 @@ class AcousticDerivator(Derivator):
         :return: segments with their acoustic features
         :rtype: pd.DataFrame
         """
+        if segments.empty:
+            # With no rows, apply cannot infer the feature columns from get_pitch.
+            return segments.assign(
+                mean_pitch_semitone=np.nan,
+                median_pitch_semitone=np.nan,
+                p5_pitch_semitone=np.nan,
+                p95_pitch_semitone=np.nan,
+                pitch_range_semitone=np.nan,
+                mean_abs_amp=np.nan,
+                peak_abs_amp=np.nan,
+            )
+
         recording = project.get_recording_path(
             metadata["recording_filename"], profile=self.profile
         )

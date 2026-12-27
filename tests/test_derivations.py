@@ -239,6 +239,16 @@ def test_acoustic_derivator_adds_pitch_columns(project, vtc):
     assert not any(c.startswith("raw_pitch") or c.startswith("frame_") for c in result.columns)
 
 
+def test_acoustic_derivator_empty_segments(project, vtc):
+    empty = vtc.iloc[:0].copy()
+    result = AcousticDerivator(profile=None, target_sr=4096).derive(
+        project, {"recording_filename": "sound.wav"}, empty
+    )
+    expected = pd.read_csv(DERIVATIONS_TRUTH / "acoustics.csv", nrows=0)
+    assert result.empty
+    assert result.columns.tolist() == expected.columns.tolist()
+
+
 def test_acoustic_derivator_sampling_rate_mismatch(project, vtc):
     with pytest.raises(AssertionError):
         AcousticDerivator(profile=None, target_sr=16000).derive(project, {"recording_filename": "sound.wav"}, vtc)
