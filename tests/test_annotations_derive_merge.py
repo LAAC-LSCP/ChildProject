@@ -2,6 +2,7 @@
 import datetime
 import logging
 
+import numpy as np
 import pandas as pd
 import pytest
 import yaml
@@ -93,6 +94,34 @@ def test_derive_metadata_is_available_after_derivation(am):
     am.derive_annotations("vtc_present", "output", CustomDerivator(), threads=1)
     meta = am.get_sets_metadata().loc["output"]
     assert meta["method"] == "derivation" and meta["duration"] == 8000
+
+
+def test_derive_with_missing_inherited_metadata(am):
+    am.sets.loc["vtc_present", "segmentation_type"] = pd.NA
+    am.derive_annotations("vtc_present", "conv", "conversations", threads=1)
+    meta = yaml.safe_load((am.project.path / ANNOTATIONS / "conv" / METANNOTS).read_text())
+    assert meta["segmentation_type"] is None
+    assert meta["method"] == "derivation"
+
+
+def test_derive_with_numpy_parameter(am):
+    am.derive_annotations("vtc_present", "output", CustomDerivator(), threads=1,
+                          derivation_metadata={"parameters": {"interval": np.int64(250)}})
+    meta = yaml.safe_load((am.project.path / ANNOTATIONS / "output" / METANNOTS).read_text())
+    assert meta["parameters"] == {"interval": 250}
+
+
+def test_derive_keeps_previous_metadata_on_serialization_failure(am, caplog):
+    path = am.project.path / ANNOTATIONS / "output" / METANNOTS
+    path.parent.mkdir()
+    path.write_text("method: manual\n")
+    with caplog.at_level(logging.ERROR, logger="ChildProject.annotations"):
+        am.derive_annotations("vtc_present", "output", CustomDerivator(), threads=1,
+                              derivation_metadata={"parameters": {"unsupported": object()}})
+    assert "Could not write set metadata for output" in caplog.text
+    assert path.read_text() == "method: manual\n"
+    on_disk = pd.read_csv(am.project.path / METADATA_FOLDER / "annotations.csv")
+    assert (on_disk["set"] == "output").sum() == 2
 
 
 def test_derive_passes_merged_metadata_to_derivator(am):

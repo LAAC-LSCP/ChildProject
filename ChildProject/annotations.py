@@ -57,6 +57,17 @@ logger_annotations = logging.getLogger(__name__)
 logger_annotations.propagate = True
 
 
+class _SetMetadataDumper(yaml.SafeDumper):
+    """Store scalars from annotation tables as ordinary YAML values."""
+
+    def represent_data(self, data):
+        if data is pd.NA:
+            data = None
+        elif isinstance(data, np.generic):
+            data = data.item()
+        return super().represent_data(data)
+
+
 class AnnotationManager:
     """Manage the annotations of a dataset: index, sets metadata, import, conversion and derivation of annotations."""
 
@@ -1206,14 +1217,15 @@ class AnnotationManager:
         :rtype: Self
         """
         if output_as_path:
-            with open(setname / METANNOTS, "w") as stream:
-                yaml.dump(metadata, stream)
-            return self
+            directory = Path(setname)
+        else:
+            assert setname in self.annotations["set"].unique(), "set must exist"
+            directory = self.project.path / ANNOTATIONS / setname
 
-        assert setname in self.annotations["set"].unique(), f"set must exist"
-
-        with open(self.project.path / ANNOTATIONS / setname / METANNOTS, "w") as stream:
-            yaml.dump(metadata, stream)
+        # Serialize before opening the file so a failure cannot truncate metadata
+        # that _read_sets_metadata will immediately read back.
+        content = yaml.dump(metadata, Dumper=_SetMetadataDumper)
+        (directory / METANNOTS).write_text(content, encoding="utf-8")
         return self
 
     def _check_for_outdated_merged_sets(self, sets: set = None) -> List[str]:
